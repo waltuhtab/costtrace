@@ -11,10 +11,12 @@
 #include <stdio.h>
 #include <wchar.h>
 
-#define CT_VERSION_STR "0.1.1"
+#define CT_VERSION_STR "0.1.2"
 
 #define CT_MAX_NAME     64
 #define CT_MAX_SERVICES 200
+
+#define CT_DEFAULT_MAX_MB 256u
 
 #define CT_PID_UNKNOWN 0xFFFFFFFFu
 #define CT_TID_UNKNOWN 0xFFFFFFFFu
@@ -115,14 +117,17 @@ void ct_diff_text(const ct_result *a, const ct_result *b,
 void ct_diff_csv(const ct_result *a, const ct_result *b, ct_buf *out);
 
 /* Windows layer (etw.c, services.c). */
-int  ct_record_idle(const wchar_t *etl, int seconds, char *err, size_t errlen);
+int  ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, size_t errlen);
 int  ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen);
 int  ct_probe_etl(const wchar_t *etl, ct_buf *out, char *err, size_t errlen);
 void ct_services_annotate(ct_result *r);
+void ct_names_from_live(ct_result *r);
 void ct_services_annotate_drivers(ct_result *r);
 int  ct_boot_prepare(char *err, size_t errlen);
 int  ct_boot_stop(const wchar_t *etl, char *err, size_t errlen);
-int  ct_run_wpr(const wchar_t *args, char *err, size_t errlen);
+int  ct_run_wpr(const wchar_t *args, int quiet, char *err, size_t errlen);
+int  ct_stop_session(char *err, size_t errlen);
+unsigned long long ct_file_bytes(const wchar_t *path);
 int  ct_is_elevated(void);
 
 #endif /* COSTTRACE_H */

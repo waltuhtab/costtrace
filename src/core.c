@@ -201,6 +201,9 @@ static ct_proc *proc_get(ct_engine *e, uint32_t pid)
         if (pid == 0) {
             p->is_idle = 1;
             copy_name(p->name, sizeof(p->name), "Idle");
+        } else if (pid == 4) {
+            /* always running before any trace starts, so it never has a start event */
+            copy_name(p->name, sizeof(p->name), "System");
         }
         e->pidx[j] = (uint32_t)(e->p_n + 1);
         e->p_n++;
@@ -655,6 +658,13 @@ static void append_check(const ct_result *r, ct_buf *out)
                     (unsigned long long)r->switches_unattributed);
 }
 
+static const char *proc_label(const ct_proc *p, char *buf, size_t cap)
+{
+    if (p->name[0]) return p->name;
+    snprintf(buf, cap, "pid:%u", p->pid);
+    return buf;
+}
+
 static const char *svc_or_dash(const ct_proc *p)
 {
     return p->services[0] ? p->services : "-";
@@ -675,7 +685,7 @@ void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out
 {
     size_t i, n;
     double avail, busy;
-    char nm[CT_MAX_NAME];
+    char nm[CT_MAX_NAME], lab[32];
     char p1[24], p2[24], p3[24], p4[24];
     int shown = 0;
 
@@ -696,7 +706,7 @@ void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out
         char ms[48];
         if (topn > 0 && shown >= topn) break;
         shown++;
-        trunc_name(p->name[0] ? p->name : "(unknown)", nm, sizeof(nm), 26);
+        trunc_name(proc_label(p, lab, sizeof(lab)), nm, sizeof(nm), 26);
         fmt_ms(ms, sizeof(ms), ct_ms(p->cpu, r->freq));
         fmt_pct(p1, sizeof(p1), ct_ms(p->cpu, r->freq), avail);
         fmt_pct(p2, sizeof(p2), ct_ms(p->cpu, r->freq), busy);
@@ -796,7 +806,8 @@ static size_t collect(const ct_result *r, ct_diffrow **out)
     if (!rows) { *out = NULL; return 0; }
     for (i = 0; i < r->nprocs; i++) {
         const ct_proc *p = &r->procs[i];
-        const char *nm = p->name[0] ? p->name : "(unknown)";
+        char lab[32];
+        const char *nm = proc_label(p, lab, sizeof(lab));
         int idx = diff_find(rows, n, nm);
         if (idx < 0) {
             idx = (int)n++;

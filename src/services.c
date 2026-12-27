@@ -29,6 +29,13 @@ static void lower(char *s)
     for (; *s; s++) if (*s >= 'A' && *s <= 'Z') *s = (char)(*s - 'A' + 'a');
 }
 
+static void base_name_plain(const char *path, char *out, size_t cap)
+{
+    const char *p = path, *q;
+    for (q = path; *q; q++) if (*q == '\\' || *q == '/') p = q + 1;
+    snprintf(out, cap, "%s", p);
+}
+
 static void base_name_lower(const char *path, char *out, size_t cap)
 {
     const char *p = path, *q;
@@ -158,6 +165,30 @@ static const char *service_for_driver(const char *module)
     }
     CloseServiceHandle(scm);
     return found[0] ? found : NULL;
+}
+
+/* Processes already running when the trace started have no start event, so the
+ * trace carries no name for them. Ask the live system: this runs on the machine
+ * that recorded, so a pid that is still alive is the same process. */
+void ct_names_from_live(ct_result *r)
+{
+    size_t i;
+    for (i = 0; i < r->nprocs; i++) {
+        ct_proc *p = &r->procs[i];
+        HANDLE h;
+        wchar_t path[MAX_PATH];
+        DWORD n = MAX_PATH;
+        if (p->name[0]) continue;
+        h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p->pid);
+        if (!h) continue;
+        if (QueryFullProcessImageNameW(h, 0, path, &n)) {
+            char full[600], name[CT_MAX_NAME];
+            WideCharToMultiByte(CP_UTF8, 0, path, -1, full, sizeof(full), NULL, NULL);
+            base_name_plain(full, name, sizeof(name));
+            snprintf(p->name, sizeof(p->name), "%s", name);
+        }
+        CloseHandle(h);
+    }
 }
 
 void ct_services_annotate_drivers(ct_result *r)

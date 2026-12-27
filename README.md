@@ -51,6 +51,7 @@ costtrace probe <file.etl>
 costtrace diff <before.etl> <after.etl> [--top N] [--csv]
 costtrace boot-prep
 costtrace boot-stop <file.etl> [--top N] [--csv]
+costtrace stop
 costtrace gui
 ```
 
@@ -81,6 +82,28 @@ the context switch events the ranking needs. It is the first thing to run on a
 trace that produces an empty or wrong table, because it answers "is this the
 wrong trace" and "is the decoder looking for the wrong thing" in one line.
 
+## It cannot fill your disk
+
+A trace session outlives the process that started it, so a recording that is
+interrupted can keep writing after the tool itself is gone. 0.1.1 had exactly
+that bug: it turned off Ctrl+C processing itself, and it wrote in a file mode
+with no size limit, so a killed recording kept growing until the disk filled.
+0.1.2 makes that impossible:
+
+- The idle trace is written in circular mode with a hard `MaximumFileSize`
+  (256 MB by default, `--max-mb N` to change). Windows itself refuses to let the
+  file grow past that, even if CostTrace is killed and the session outlives it.
+- A watchdog thread stops the session at the deadline whatever the main thread
+  is doing.
+- Ctrl+C, closing the window, logging off and shutting down all stop the
+  session, and the tool then asks Windows to confirm it is really gone.
+- `costtrace stop` stops any session left running and cancels an armed boot
+  trace. It is the one command to run if a recording was interrupted.
+- The boot trace is recorded into a fixed memory buffer rather than a file, so a
+  boot trace nobody stops stops recording when the buffer fills instead of
+  growing on disk.
+- Reading a trace refuses anything over 2 GB unless `--force` is passed.
+
 ## Requirements
 
 - Windows 10 or Windows 11, x64. They share one NT version, so one build covers both.
@@ -105,10 +128,11 @@ The output is `build\costtrace.exe`, statically linked, around 200 KB.
 
 ## Status
 
-Version 0.1.0. Honest about what is and is not proven:
+Version 0.1.2. Honest about what is and is not proven:
 
 - The attribution engine (`src/core.c`) is covered by `tests/test_core.c`, which builds a synthetic timeline with a known answer and checks it. Run it with `build.bat test`.
-- The Windows layer (`src/etw.c`, `src/services.c`) compiles clean and follows the event layouts from Microsoft's own reader, but it has not been run on a real machine yet. The first run is the test: it prints the accounting check, and anything that does not add up is visible in that line rather than hidden in the table.
+- The Windows layer has now run on a real machine, but its first run produced no table: it wrote an unbounded trace file (see "It cannot fill your disk" above). 0.1.2 fixes the cause. No ranked table has been produced from a real trace yet, and that first honest table is still the next milestone.
+- `costtrace probe <file.etl>` is there for exactly this: it says what a trace contains and whether the decoder is looking for the right thing, so a bad run is diagnosable in one line.
 - **Not done yet:** per-driver time during boot (driver *initialisation* still lands in the System process; DPC/ISR per driver does work), sampled stacks for per-function cost, and splitting services that share one process.
 
 ## Layout

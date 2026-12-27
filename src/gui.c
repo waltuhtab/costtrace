@@ -192,7 +192,7 @@ static DWORD WINAPI worker(LPVOID param)
     gui_job *j = (gui_job *)param;
     switch (j->kind) {
     case JOB_RECORD:
-        j->ok = (ct_record_idle(j->path, j->seconds, j->err, sizeof(j->err)) == 0) &&
+        j->ok = (ct_record_idle(j->path, j->seconds, 0, j->err, sizeof(j->err)) == 0) &&
                 (ct_analyze_etl(j->path, &j->a, j->err, sizeof(j->err)) == 0);
         break;
     case JOB_SHOW:
@@ -205,9 +205,11 @@ static DWORD WINAPI worker(LPVOID param)
     }
     if (j->ok) {
         ct_services_annotate(&j->a);
+        ct_names_from_live(&j->a);
         ct_services_annotate_drivers(&j->a);
         if (j->kind == JOB_DIFF) {
             ct_services_annotate(&j->b);
+            ct_names_from_live(&j->b);
             ct_services_annotate_drivers(&j->b);
         }
     }

@@ -567,14 +567,57 @@ int ct_probe_etl(const wchar_t *etl, ct_buf *out, char *err, size_t errlen)
 /* record                                                             */
 /* ------------------------------------------------------------------ */
 
-static BOOL WINAPI on_ctrl(DWORD type)
+/* ------------------------------------------------------------------ */
+/* session control                                                     */
+/* ------------------------------------------------------------------ */
+
+/* Stop the kernel logger by name rather than by handle, so this works from the
+ * watchdog thread, from a Ctrl+C handler, and after the handle is gone. */
+static ULONG stop_kernel_session(void)
 {
-    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT) {
-        InterlockedExchange(&g_stop, 1);
-        return TRUE;
-    }
-    return FALSE;
+    EVENT_TRACE_PROPERTIES props;
+    memset(&props, 0, sizeof(props));
+    props.Wnode.BufferSize = sizeof(props);
+    props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+    return ControlTraceW(0, KERNEL_LOGGER_NAMEW, &props, EVENT_TRACE_CONTROL_STOP);
 }
+
+static int kernel_session_running(void)
+{
+    EVENT_TRACE_PROPERTIES props;
+    memset(&props, 0, sizeof(props));
+    props.Wnode.BufferSize = sizeof(props);
+    props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+    return ControlTraceW(0, KERNEL_LOGGER_NAMEW, &props, EVENT_TRACE_CONTROL_QUERY) == ERROR_SUCCESS;
+}
+
+unsigned long long ct_file_bytes(const wchar_t *path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!path || !GetFileAttributesExW(path, GetFileExInfoStandard, &fad)) return 0;
+    return ((unsigned long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+}
+
+int ct_stop_session(char *err, size_t errlen)
+{
+    int was = kernel_session_running();
+    char tmp[256];
+
+    if (was) {
+        ULONG rc = stop_kernel_session();
+        if (rc != ERROR_SUCCESS && rc != ERROR_WMI_INSTANCE_NOT_FOUND) {
+            win_err(err, errlen, "cannot stop the trace session", rc);
+            return -1;
+        }
+    }
+    /* an armed boot trace is a session too */
+    ct_run_wpr(L"-boottrace -cancelboot", 1, tmp, sizeof(tmp));
+    return was ? 1 : 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* record                                                             */
+/* ------------------------------------------------------------------ */
 
 static PEVENT_TRACE_PROPERTIES props_alloc(const wchar_t *name, const wchar_t *file,
                                            size_t *out_size)
@@ -595,19 +638,80 @@ static PEVENT_TRACE_PROPERTIES props_alloc(const wchar_t *name, const wchar_t *f
     return p;
 }
 
-int ct_record_idle(const wchar_t *etl, int seconds, char *err, size_t errlen)
+typedef struct {
+    int seconds;
+    volatile LONG done;
+    volatile LONG reason;   /* 0 time up, 1 Ctrl+C, 2 watchdog, 3 window closed */
+} rec_state;
+
+static rec_state *g_rec;
+
+/* The session must end even if the wait loop is stuck or the console is gone,
+ * so a second thread owns the deadline. */
+static DWORD WINAPI watchdog_proc(LPVOID p)
+{
+    rec_state *st = (rec_state *)p;
+    DWORD t0 = GetTickCount();
+    DWORD limit = (DWORD)(st->seconds + 15) * 1000u;
+    for (;;) {
+        if (InterlockedCompareExchange(&st->done, 1, 1) == 1) return 0;
+        if ((DWORD)(GetTickCount() - t0) >= limit) break;
+        Sleep(100);
+    }
+    if (InterlockedExchange(&st->done, 1) == 0) {
+        InterlockedExchange(&st->reason, 2);
+        stop_kernel_session();
+    }
+    return 0;
+}
+
+static BOOL WINAPI on_ctrl(DWORD type)
+{
+    if (!g_rec) return FALSE;
+    switch (type) {
+    case CTRL_C_EVENT:
+    case CTRL_BREAK_EVENT:
+        InterlockedExchange(&g_rec->reason, 1);
+        break;
+    case CTRL_CLOSE_EVENT:
+    case CTRL_LOGOFF_EVENT:
+    case CTRL_SHUTDOWN_EVENT:
+        InterlockedExchange(&g_rec->reason, 3);
+        break;
+    default:
+        return FALSE;
+    }
+    if (InterlockedExchange(&g_rec->done, 1) == 0) stop_kernel_session();
+    Sleep(400);    /* let ETW finish writing before Windows ends the process */
+    return TRUE;
+}
+
+int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, size_t errlen)
 {
     PEVENT_TRACE_PROPERTIES props;
     size_t size = 0;
     TRACEHANDLE session = 0;
     ULONG rc;
-    int waited = 0;
-    DWORD old_mode;
+    DWORD t0;
+    rec_state st;
+    HANDLE wd;
+    int reason;
+    double secs;
+    unsigned long long bytes;
+    double mb;
+
+    if (seconds <= 0) seconds = 60;
+    if (max_mb < 8) max_mb = CT_DEFAULT_MAX_MB;
 
     props = props_alloc(KERNEL_LOGGER_NAMEW, etl, &size);
     if (!props) { set_err(err, errlen, "out of memory"); return -1; }
 
-    props->LogFileMode = EVENT_TRACE_FILE_MODE_SEQUENTIAL;
+    /* Circular mode with a hard MaximumFileSize: Windows itself refuses to let
+     * the file grow past this, even if this process is killed and the session
+     * outlives it. Sequential mode has no such limit, which is how a runaway
+     * session once filled a disk. */
+    props->LogFileMode = EVENT_TRACE_FILE_MODE_CIRCULAR;
+    props->MaximumFileSize = max_mb;
     props->EnableFlags = EVENT_TRACE_FLAG_PROCESS | EVENT_TRACE_FLAG_THREAD |
                          EVENT_TRACE_FLAG_CSWITCH | EVENT_TRACE_FLAG_IMAGE_LOAD |
                          EVENT_TRACE_FLAG_DPC | EVENT_TRACE_FLAG_INTERRUPT;
@@ -617,44 +721,74 @@ int ct_record_idle(const wchar_t *etl, int seconds, char *err, size_t errlen)
     props->FlushTimer = 1;
 
     rc = StartTraceW(&session, KERNEL_LOGGER_NAMEW, props);
+    free(props);
     if (rc != ERROR_SUCCESS) {
         if (rc == ERROR_ALREADY_EXISTS) {
             set_err(err, errlen,
-                    "another tool is already using the NT Kernel Logger (wpr, xperf or a "
-                    "profiler). Run `wpr -cancel` or close it, then try again.");
+                    "the NT Kernel Logger is already running (left over from an earlier run, "
+                    "or held by wpr, xperf or a profiler). Run `costtrace stop`, then try again.");
         } else if (rc == ERROR_ACCESS_DENIED) {
             set_err(err, errlen, "recording needs an elevated (administrator) command prompt");
         } else {
             win_err(err, errlen, "cannot start the trace session", rc);
         }
-        free(props);
         return -1;
     }
 
     printf("recording %d s of idle into %ls\n", seconds, etl);
-    printf("press Ctrl+C to stop early\n");
+    printf("  tracing: process, thread, context switches, image load, DPC, interrupt\n");
+    printf("  the file cannot grow past %u MB; the session ends at %d s at the latest\n",
+           max_mb, seconds);
+    printf("  press Ctrl+C to stop early\n");
     fflush(stdout);
 
-    old_mode = SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), 0);
+    memset(&st, 0, sizeof(st));
+    st.seconds = seconds;
+    g_rec = &st;
+    t0 = GetTickCount();
+    wd = CreateThread(NULL, 0, watchdog_proc, &st, 0, NULL);
     SetConsoleCtrlHandler(on_ctrl, TRUE);
-    while (waited < seconds * 10 && !g_stop) {
+
+    while (InterlockedCompareExchange(&st.done, 1, 1) == 0) {
+        if ((int)((GetTickCount() - t0) / 1000u) >= seconds) break;
         Sleep(100);
-        waited++;
     }
     SetConsoleCtrlHandler(on_ctrl, FALSE);
-    (void)old_mode;
+    if (InterlockedExchange(&st.done, 1) == 0) InterlockedExchange(&st.reason, 0);
+    if (wd) { WaitForSingleObject(wd, 3000); CloseHandle(wd); }
 
-    memset(props, 0, size);
-    props->Wnode.BufferSize = (ULONG)size;
-    props->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-    props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
-    rc = ControlTraceW(session, KERNEL_LOGGER_NAMEW, props, EVENT_TRACE_CONTROL_STOP);
-    free(props);
-    if (rc != ERROR_SUCCESS && rc != ERROR_WMI_INSTANCE_NOT_FOUND) {
-        win_err(err, errlen, "cannot stop the trace session", rc);
-        return -1;
+    /* stop it, then make Windows confirm that it is really gone */
+    stop_kernel_session();
+    {
+        int tries = 0;
+        while (kernel_session_running() && tries < 5) {
+            Sleep(200);
+            stop_kernel_session();
+            tries++;
+        }
+        if (kernel_session_running()) {
+            g_rec = NULL;
+            set_err(err, errlen,
+                    "the trace session is still running and will keep writing to the file.\n"
+                    "  Stop it now with:  logman stop \"NT Kernel Logger\" -ets\n"
+                    "  then delete the file and try again.");
+            return -1;
+        }
     }
-    printf("saved %ls\n", etl);
+    reason = (int)st.reason;
+    g_rec = NULL;
+
+    secs = (double)(GetTickCount() - t0) / 1000.0;
+    bytes = ct_file_bytes(etl);
+    mb = (double)bytes / (1024.0 * 1024.0);
+    printf("stopped after %.1f s: %ls\n", secs, etl);
+    printf("  %.1f MB written (%.2f MB/s)%s\n", mb, secs > 0 ? mb / secs : 0.0,
+           bytes >= (unsigned long long)max_mb * 1024ULL * 1024ULL
+               ? "  [size cap reached, the oldest part was overwritten]" : "");
+    if (reason == 1) printf("  stopped by Ctrl+C\n");
+    if (reason == 3) printf("  stopped because the window was closing\n");
+    if (reason == 2) printf("  stopped by the watchdog, which means the normal stop did not run\n");
+    fflush(stdout);
     return 0;
 }
 
@@ -662,7 +796,7 @@ int ct_record_idle(const wchar_t *etl, int seconds, char *err, size_t errlen)
 /* wpr: boot recording                                                 */
 /* ------------------------------------------------------------------ */
 
-int ct_run_wpr(const wchar_t *args, char *err, size_t errlen)
+int ct_run_wpr(const wchar_t *args, int quiet, char *err, size_t errlen)
 {
     wchar_t cmd[2048];
     STARTUPINFOW si;
@@ -670,6 +804,7 @@ int ct_run_wpr(const wchar_t *args, char *err, size_t errlen)
     DWORD code = 0;
     wchar_t sys[MAX_PATH];
     wchar_t wpr[MAX_PATH];
+    HANDLE nul = INVALID_HANDLE_VALUE;
 
     GetSystemDirectoryW(sys, MAX_PATH);
     _snwprintf(wpr, MAX_PATH, L"%ls\\wpr.exe", sys);
@@ -681,15 +816,25 @@ int ct_run_wpr(const wchar_t *args, char *err, size_t errlen)
 
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
+    if (quiet) {
+        nul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          NULL, OPEN_EXISTING, 0, NULL);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = INVALID_HANDLE_VALUE;
+        si.hStdOutput = nul;
+        si.hStdError = nul;
+    }
     memset(&pi, 0, sizeof(pi));
-    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE,
+                        CREATE_NO_WINDOW | (quiet ? DETACHED_PROCESS : 0), NULL, NULL, &si, &pi)) {
         win_err(err, errlen, "cannot run wpr.exe", GetLastError());
         return -1;
     }
-    WaitForSingleObject(pi.hProcess, INFINITE);
+    WaitForSingleObject(pi.hProcess, quiet ? 30000 : INFINITE);
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (code != 0) {
         set_err(err, errlen, "wpr.exe failed (exit code %lu)", (unsigned long)code);
         return -1;
@@ -751,14 +896,16 @@ int ct_boot_prepare(char *err, size_t errlen)
 
     /* validate the profile before arming the next boot with it */
     _snwprintf(args, 1024, L"-profiledetails \"%ls!CostTrace.Verbose.File\"", wprp);
-    if (ct_run_wpr(args, err, errlen) != 0) {
+    if (ct_run_wpr(args, 0, err, errlen) != 0) {
         /* fall back to the built-in CPU profile, which also records context switches */
-        _snwprintf(args, 1024, L"-boottrace -addboot CPU -filemode");
-        if (ct_run_wpr(args, err, errlen) != 0) return -1;
+        _snwprintf(args, 1024, L"-boottrace -addboot CPU");
+        if (ct_run_wpr(args, 0, err, errlen) != 0) return -1;
         return 1;   /* 1 = used the built-in profile */
     }
-    _snwprintf(args, 1024, L"-boottrace -addboot \"%ls!CostTrace.Verbose.File\" -filemode", wprp);
-    if (ct_run_wpr(args, err, errlen) != 0) return -1;
+    /* memory mode, not -filemode: a boot session nobody stops then fills a fixed
+     * buffer in RAM and stops recording, instead of filling the disk. */
+    _snwprintf(args, 1024, L"-boottrace -addboot \"%ls!CostTrace.Verbose.File\"", wprp);
+    if (ct_run_wpr(args, 0, err, errlen) != 0) return -1;
     return 0;
 }
 
@@ -766,5 +913,5 @@ int ct_boot_stop(const wchar_t *etl, char *err, size_t errlen)
 {
     wchar_t args[2048];
     _snwprintf(args, 2048, L"-boottrace -stopboot \"%ls\" \"CostTrace boot trace\"", etl);
-    return ct_run_wpr(args, err, errlen);
+    return ct_run_wpr(args, 0, err, errlen);
 }

@@ -26,8 +26,14 @@ static const char *USAGE =
 "        Arm the next boot, then reboot. Needs an administrator prompt.\n"
 "  costtrace boot-stop <file.etl> [--top N]\n"
 "        Save the boot trace after the reboot and rank it.\n"
+"  costtrace stop\n"
+"        Stop a trace session CostTrace left running and cancel an armed boot\n"
+"        trace. Run this if a recording was interrupted.\n"
 "  costtrace gui\n"
 "        The same thing in a plain window.\n"
+"\n"
+"Options: --max-mb N caps the trace file (default 256 MB), --top N sets how many\n"
+"rows to show, --csv prints CSV, --force reads a trace larger than 2 GB.\n"
 "\n"
 "Ranked by CPU time in milliseconds, attributed from context switches, so the\n"
 "numbers add up instead of being estimated. Recording needs an administrator\n"
@@ -53,14 +59,29 @@ static void default_etl(wchar_t *out, size_t cap, const wchar_t *stem)
                home, stem, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
 }
 
-static int analyze_and_print(const wchar_t *etl, int topn, int csv, const char *title)
+static int too_big(const wchar_t *etl, int force)
+{
+    unsigned long long bytes = ct_file_bytes(etl);
+    char path[512], msg[700];
+    if (force || bytes <= 2ULL * 1024ULL * 1024ULL * 1024ULL) return 0;
+    WideCharToMultiByte(CP_UTF8, 0, etl, -1, path, sizeof(path), NULL, NULL);
+    snprintf(msg, sizeof(msg),
+             "%s is %.1f GB, which is not a trace this tool should be reading.\n"
+             "  If you meant it, add --force. Otherwise delete it and record a fresh one.",
+             path, (double)bytes / (1024.0 * 1024.0 * 1024.0));
+    return fail(msg);
+}
+
+static int analyze_and_print(const wchar_t *etl, int topn, int csv, const char *title, int force)
 {
     ct_result r;
     char err[512];
     ct_buf b;
 
+    if (too_big(etl, force)) return 1;
     if (ct_analyze_etl(etl, &r, err, sizeof(err)) != 0) return fail(err);
     ct_services_annotate(&r);
+    ct_names_from_live(&r);
     ct_services_annotate_drivers(&r);
 
     ct_buf_init(&b);
@@ -95,10 +116,19 @@ int main(int argc, char **argv)
         extern int ct_gui_main(void);
         return ct_gui_main();
     }
+    if (!strcmp(cmd, "stop")) {
+        char err[512];
+        int r = ct_stop_session(err, sizeof(err));
+        if (r < 0) return fail(err);
+        say(r ? "stopped the trace session, and cancelled any armed boot trace.\n"
+              : "nothing of ours was running.\n");
+        return 0;
+    }
 
     /* options */
     {
-        int topn = 15, csv = 0, seconds = 60;
+        int topn = 15, csv = 0, seconds = 60, force = 0;
+        unsigned max_mb = 0;
         const wchar_t *files[3] = {0, 0, 0};
         int nfiles = 0;
         wchar_t out[1024];
@@ -112,6 +142,11 @@ int main(int argc, char **argv)
                 if (topn <= 0) topn = 0;
             } else if (!strcmp(a, "--csv")) {
                 csv = 1;
+            } else if (!strcmp(a, "--max-mb") && i + 1 < wargc) {
+                int v = _wtoi(wargv[++i]);
+                max_mb = v > 0 ? (unsigned)v : 0;
+            } else if (!strcmp(a, "--force")) {
+                force = 1;
             } else if ((!strcmp(a, "-o") || !strcmp(a, "--out")) && i + 1 < wargc) {
                 wcscpy(out, wargv[++i]);
             } else if (a[0] == '-') {
@@ -130,8 +165,8 @@ int main(int argc, char **argv)
                 return fail("recording needs an administrator prompt.\n"
                             "  Open Command Prompt as administrator and run the same command again.");
             if (!out[0]) default_etl(out, 1024, L"idle");
-            if (ct_record_idle(out, seconds, err, sizeof(err)) != 0) return fail(err);
-            return analyze_and_print(out, topn, csv, "idle");
+            if (ct_record_idle(out, seconds, max_mb, err, sizeof(err)) != 0) return fail(err);
+            return analyze_and_print(out, topn, csv, "idle", force);
         }
 
         if (!strcmp(cmd, "probe")) {
@@ -150,7 +185,7 @@ int main(int argc, char **argv)
 
         if (!strcmp(cmd, "show")) {
             if (nfiles < 1) { say(USAGE); return 2; }
-            return analyze_and_print(files[0], topn, csv, "trace");
+            return analyze_and_print(files[0], topn, csv, "trace", force);
         }
 
         if (!strcmp(cmd, "boot-prep")) {
@@ -162,8 +197,11 @@ int main(int argc, char **argv)
             if (rc < 0) return fail(err);
             say(rc == 1 ? "armed with the built-in CPU profile.\n"
                         : "armed with the CostTrace boot profile.\n");
-            say("Now reboot. When you are back at the desktop, run:\n"
-                "  costtrace boot-stop C:\\traces\\boot.etl\n");
+            say("The boot trace is held in memory, so it cannot fill the disk, and it\n"
+                "stops recording when its buffer is full. Now reboot. When you are back\n"
+                "at the desktop, run:\n"
+                "  costtrace boot-stop C:\\traces\\boot.etl\n"
+                "If you forget, `costtrace stop` cancels it.\n");
             return 0;
         }
 
@@ -173,7 +211,7 @@ int main(int argc, char **argv)
             if (!ct_is_elevated())
                 return fail("saving the boot trace needs an administrator prompt.");
             if (ct_boot_stop(files[0], err, sizeof(err)) != 0) return fail(err);
-            return analyze_and_print(files[0], topn, csv, "boot");
+            return analyze_and_print(files[0], topn, csv, "boot", force);
         }
 
         if (!strcmp(cmd, "diff")) {
@@ -182,6 +220,7 @@ int main(int argc, char **argv)
             ct_buf buf;
             char la[512], lb[512];
             if (nfiles < 2) { say(USAGE); return 2; }
+            if (too_big(files[0], force) || too_big(files[1], force)) return 1;
             if (ct_analyze_etl(files[0], &a, err, sizeof(err)) != 0) return fail(err);
             if (ct_analyze_etl(files[1], &b, err, sizeof(err)) != 0) {
                 ct_result_free(&a);
@@ -189,6 +228,8 @@ int main(int argc, char **argv)
             }
             ct_services_annotate(&a);
             ct_services_annotate(&b);
+            ct_names_from_live(&a);
+            ct_names_from_live(&b);
             WideCharToMultiByte(CP_UTF8, 0, files[0], -1, la, sizeof(la), NULL, NULL);
             WideCharToMultiByte(CP_UTF8, 0, files[1], -1, lb, sizeof(lb), NULL, NULL);
             ct_buf_init(&buf);
