@@ -50,6 +50,11 @@ struct ct_engine {
     ct_module *mods;
     size_t m_n, m_cap;
 
+    ct_addr *addrs;             /* DPC/ISR routines, by address */
+    size_t a_n, a_cap;
+    uint32_t *aidx;
+    size_t aidx_cap;
+
     int64_t *idle_start;    /* per processor, -1 when running */
 
     int64_t t_first, t_last;
@@ -83,6 +88,14 @@ static void *xrealloc(void *p, size_t n)
 {
     void *q = realloc(p, n ? n : 1);
     return q;
+}
+
+static uint64_t hash64(uint64_t v)
+{
+    v ^= v >> 33; v *= 0xff51afd7ed558ccdULL;
+    v ^= v >> 33; v *= 0xc4ceb9fe1a85ec53ULL;
+    v ^= v >> 33;
+    return v;
 }
 
 static uint64_t hash32(uint32_t v)
@@ -243,6 +256,56 @@ static ct_module *mod_by_addr(ct_engine *e, uint64_t addr)
 }
 
 /* ------------------------------------------------------------------ */
+/* address table (DPC/ISR routines)                                    */
+/* ------------------------------------------------------------------ */
+
+static void aidx_grow(ct_engine *e)
+{
+    size_t ncap = e->aidx_cap ? e->aidx_cap * 2 : 512;
+    uint32_t *np = (uint32_t *)calloc(ncap, sizeof(*np));
+    size_t i;
+    if (!np) return;
+    for (i = 0; i < e->aidx_cap; i++) {
+        uint32_t idxp1 = e->aidx[i];
+        if (!idxp1) continue;
+        {
+            size_t j = (size_t)(hash64(e->addrs[idxp1 - 1].addr) & (ncap - 1));
+            while (np[j]) j = (j + 1) & (ncap - 1);
+            np[j] = idxp1;
+        }
+    }
+    free(e->aidx);
+    e->aidx = np;
+    e->aidx_cap = ncap;
+}
+
+static ct_addr *addr_get(ct_engine *e, uint64_t addr)
+{
+    size_t j;
+    if (e->aidx_cap == 0 || e->a_n * 10 >= e->aidx_cap * 7) {
+        aidx_grow(e);
+        if (e->aidx_cap == 0) return NULL;
+    }
+    j = (size_t)(hash64(addr) & (e->aidx_cap - 1));
+    for (;;) {
+        if (!e->aidx[j]) break;
+        if (e->addrs[e->aidx[j] - 1].addr == addr) return &e->addrs[e->aidx[j] - 1];
+        j = (j + 1) & (e->aidx_cap - 1);
+    }
+    if (e->a_n == e->a_cap) {
+        size_t ncap = e->a_cap ? e->a_cap * 2 : 256;
+        ct_addr *np = (ct_addr *)xrealloc(e->addrs, ncap * sizeof(*np));
+        if (!np) return NULL;
+        e->addrs = np;
+        e->a_cap = ncap;
+    }
+    memset(&e->addrs[e->a_n], 0, sizeof(ct_addr));
+    e->addrs[e->a_n].addr = addr;
+    e->aidx[j] = (uint32_t)(e->a_n + 1);
+    return &e->addrs[e->a_n++];
+}
+
+/* ------------------------------------------------------------------ */
 /* engine                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -266,6 +329,8 @@ void ct_engine_free(ct_engine *e)
     free(e->procs);
     free(e->pidx);
     free(e->mods);
+    free(e->addrs);
+    free(e->aidx);
     free(e->idle_start);
     free(e);
 }
@@ -409,6 +474,15 @@ void ct_engine_feed(ct_engine *e, const ct_event *ev)
         if (m) {
             if (ev->kind == CT_EV_DPC) { m->dpc += d; m->dpc_count++; }
             else { m->isr += d; m->isr_count++; }
+        } else {
+            /* no module table yet (an idle trace has no kernel image loads), so
+             * keep the routine address and resolve it later against the live
+             * driver list on the machine that recorded. */
+            ct_addr *a = addr_get(e, ev->addr);
+            if (a) {
+                if (ev->kind == CT_EV_DPC) a->dpc += d; else a->isr += d;
+                a->count++;
+            }
         }
         if (ev->kind == CT_EV_DPC) e->dpc_total += d; else e->isr_total += d;
         break;
@@ -424,6 +498,14 @@ static int cmp_proc(const void *a, const void *b)
     const ct_proc *x = (const ct_proc *)a, *y = (const ct_proc *)b;
     if (x->cpu != y->cpu) return (x->cpu < y->cpu) ? 1 : -1;
     return strcmp(x->name, y->name);
+}
+
+static int cmp_addr(const void *a, const void *b)
+{
+    const ct_addr *x = (const ct_addr *)a, *y = (const ct_addr *)b;
+    int64_t tx = x->dpc + x->isr, ty = y->dpc + y->isr;
+    if (tx != ty) return (tx < ty) ? 1 : -1;
+    return 0;
 }
 
 static int cmp_mod(const void *a, const void *b)
@@ -501,6 +583,16 @@ void ct_engine_finish(ct_engine *e, ct_result *r)
         }
     }
 
+    r->naddrs = 0;
+    if (e->a_n) {
+        r->addrs = (ct_addr *)calloc(e->a_n, sizeof(ct_addr));
+        if (r->addrs) {
+            memcpy(r->addrs, e->addrs, e->a_n * sizeof(ct_addr));
+            r->naddrs = e->a_n;
+            qsort(r->addrs, r->naddrs, sizeof(ct_addr), cmp_addr);
+        }
+    }
+
     r->total_cpu = r->idle_cpu;
     for (k = 0; k < r->nprocs; k++) r->total_cpu += r->procs[k].cpu;
 }
@@ -510,9 +602,59 @@ void ct_result_free(ct_result *r)
     if (!r) return;
     free(r->procs);
     free(r->mods);
+    free(r->addrs);
     r->procs = NULL;
     r->mods = NULL;
-    r->nprocs = r->nmods = 0;
+    r->addrs = NULL;
+    r->nprocs = r->nmods = r->naddrs = 0;
+}
+
+static ct_module *mod_merge(ct_result *r, const char *name)
+{
+    size_t i;
+    ct_module *m;
+    for (i = 0; i < r->nmods; i++) {
+        if (strcmp(r->mods[i].name, name) == 0) return &r->mods[i];
+    }
+    m = (ct_module *)realloc(r->mods, (r->nmods + 1) * sizeof(ct_module));
+    if (!m) return NULL;
+    r->mods = m;
+    m = &r->mods[r->nmods++];
+    memset(m, 0, sizeof(*m));
+    copy_name(m->name, sizeof(m->name), name);
+    return m;
+}
+
+void ct_resolve_addresses(ct_result *r, const ct_module *mods, size_t nmods)
+{
+    size_t i, k, kept = 0;
+    if (!r) return;
+    for (i = 0; i < r->naddrs; i++) {
+        ct_addr a = r->addrs[i];
+        const ct_module *hit = NULL;
+        if (!a.addr || (a.dpc == 0 && a.isr == 0)) continue;
+        for (k = 0; k < nmods; k++) {
+            if (mods[k].size == 0) continue;
+            if (a.addr >= mods[k].base && a.addr < mods[k].base + mods[k].size) {
+                hit = &mods[k];
+                break;
+            }
+        }
+        if (!hit) { r->addrs[kept++] = a; continue; }
+        {
+            ct_module *m = mod_merge(r, hit->name);
+            if (m) {
+                m->dpc += a.dpc;
+                m->isr += a.isr;
+                m->dpc_count += a.count;
+                if (!m->base) { m->base = hit->base; m->size = hit->size; }
+            } else {
+                r->addrs[kept++] = a;
+            }
+        }
+    }
+    r->naddrs = kept;
+    if (r->nmods > 1) qsort(r->mods, r->nmods, sizeof(ct_module), cmp_mod);
 }
 
 /* ------------------------------------------------------------------ */
@@ -756,10 +898,21 @@ void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out
         }
         fmt_ms(p4, sizeof(p4), ct_ms(r->dpc_total + r->isr_total, r->freq));
         ct_buf_addf(out, "     %-26s %10s\n", "all drivers (DPC+ISR)", p4);
+        if (r->naddrs) {
+            int64_t rest = 0;
+            size_t k;
+            for (k = 0; k < r->naddrs; k++) rest += r->addrs[k].dpc + r->addrs[k].isr;
+            fmt_ms(p1, sizeof(p1), ct_ms(rest, r->freq));
+            ct_buf_addf(out, "     %-26s %10s   (%llu routine%s matched no loaded driver)\n",
+                        "unmatched", p1, (unsigned long long)r->naddrs,
+                        r->naddrs == 1 ? "" : "s");
+        }
     } else if (r->ev_dpc || r->ev_isr) {
-        ct_buf_addf(out, "\nDPC/ISR: %llu events, but no driver images were loaded in the "
-                         "trace, so they cannot be attributed.\n",
-                    (unsigned long long)(r->ev_dpc + r->ev_isr));
+        ct_buf_addf(out,
+            "\nDPC/ISR: %llu events, but none could be matched to a driver. The trace has no\n"
+            "kernel image load events (an idle trace starts long after the drivers loaded),\n"
+            "and the live driver list was not available to resolve the addresses.\n",
+            (unsigned long long)(r->ev_dpc + r->ev_isr));
     }
 }
 

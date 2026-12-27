@@ -206,6 +206,7 @@ static DWORD WINAPI worker(LPVOID param)
     if (j->ok) {
         ct_services_annotate(&j->a);
         ct_names_from_live(&j->a);
+        ct_attribute_drivers(&j->a);
         ct_services_annotate_drivers(&j->a);
         if (j->kind == JOB_DIFF) {
             ct_services_annotate(&j->b);

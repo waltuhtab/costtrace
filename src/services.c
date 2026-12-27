@@ -8,6 +8,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winsvc.h>
+#include <psapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -189,6 +190,60 @@ void ct_names_from_live(ct_result *r)
         }
         CloseHandle(h);
     }
+}
+
+/* Every loaded kernel module, with the extent a routine address has to fall in.
+ * EnumDeviceDrivers gives the base addresses and names but not the sizes, so the
+ * size is taken as the distance to the next module, which is what a sorted base
+ * list gives you for non-overlapping modules. */
+int ct_drivers_from_live(ct_module **out, size_t *out_n)
+{
+    DWORD needed = 0, count = 0, i, j;
+    LPVOID *bases = NULL;
+    ct_module *mods = NULL;
+
+    *out = NULL;
+    *out_n = 0;
+    if (!EnumDeviceDrivers(NULL, 0, &needed) || needed == 0) return -1;
+    bases = (LPVOID *)malloc(needed);
+    if (!bases) return -1;
+    if (!EnumDeviceDrivers(bases, needed, &needed)) { free(bases); return -1; }
+    count = needed / (DWORD)sizeof(LPVOID);
+    mods = (ct_module *)calloc(count ? count : 1, sizeof(ct_module));
+    if (!mods) { free(bases); return -1; }
+
+    /* sort by base address, insertion sort is fine for a few hundred modules */
+    for (i = 1; i < count; i++) {
+        LPVOID key = bases[i];
+        for (j = i; j > 0 && (uintptr_t)bases[j - 1] > (uintptr_t)key; j--) bases[j] = bases[j - 1];
+        bases[j] = key;
+    }
+    for (i = 0; i < count; i++) {
+        wchar_t wname[MAX_PATH];
+        char name[CT_MAX_NAME];
+        DWORD len = GetDeviceDriverBaseNameW(bases[i], wname, MAX_PATH);
+        if (len == 0) continue;
+        WideCharToMultiByte(CP_UTF8, 0, wname, -1, name, sizeof(name), NULL, NULL);
+        snprintf(mods[i].name, sizeof(mods[i].name), "%s", name);
+        mods[i].base = (uint64_t)(uintptr_t)bases[i];
+        mods[i].size = (i + 1 < count) ? (uint64_t)((uintptr_t)bases[i + 1] - (uintptr_t)bases[i])
+                                       : 32ULL * 1024ULL * 1024ULL;
+    }
+    free(bases);
+    *out = mods;
+    *out_n = count;
+    return 0;
+}
+
+void ct_attribute_drivers(ct_result *r)
+{
+    ct_module *mods = NULL;
+    size_t n = 0;
+    if (!r) return;
+    if (r->naddrs == 0 && r->nmods > 0) return;      /* the trace already had images */
+    if (ct_drivers_from_live(&mods, &n) != 0 || n == 0) return;
+    ct_resolve_addresses(r, mods, n);
+    free(mods);
 }
 
 void ct_services_annotate_drivers(ct_result *r)

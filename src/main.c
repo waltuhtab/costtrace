@@ -82,6 +82,7 @@ static int analyze_and_print(const wchar_t *etl, int topn, int csv, const char *
     if (ct_analyze_etl(etl, &r, err, sizeof(err)) != 0) return fail(err);
     ct_services_annotate(&r);
     ct_names_from_live(&r);
+    ct_attribute_drivers(&r);
     ct_services_annotate_drivers(&r);
 
     ct_buf_init(&b);

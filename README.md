@@ -72,7 +72,9 @@ Recording needs an administrator prompt. Reading a trace does not.
 - **BUSY** - share of the time that was not idle. This is the "who is eating my machine" column.
 - **SWITCHES** - context switches into that process. A high number with low CPU means a lot of short wake-ups.
 - **SERVICES** - the services hosted in that process, from the local service database. Several services in one `svchost.exe` cannot be told apart from a trace, so they are listed together and marked `(+N in this process)`.
-- **DPC/ISR by driver** - time the kernel spent in driver code on behalf of interrupts. It is already inside the process rows above (whoever was running when the interrupt arrived), so it is a breakdown, not an addition.
+- **DPC/ISR by driver** - time the kernel spent in driver code on behalf of interrupts and deferred procedure calls. It is already inside the process rows above (whoever was running when the interrupt arrived), so it is a breakdown, not an addition.
+
+  An idle trace contains no kernel image load events, because the drivers were all loaded long before the trace began, so the routine addresses in those events are matched against the live driver list from `EnumDeviceDrivers` on the machine doing the analysis. That is the machine that recorded, so the addresses line up. Analysing a trace from a different machine, or from an earlier boot, will give wrong driver names; the trace's own image events are used first when it has them, as a boot trace does.
 
 ## If a trace does not parse
 
@@ -128,12 +130,13 @@ The output is `build\costtrace.exe`, statically linked, around 200 KB.
 
 ## Status
 
-Version 0.1.2. Honest about what is and is not proven:
+Version 0.1.3. Honest about what is and is not proven:
 
 - The attribution engine (`src/core.c`) is covered by `tests/test_core.c`, which builds a synthetic timeline with a known answer and checks it. Run it with `build.bat test`.
-- The Windows layer has now run on a real machine, but its first run produced no table: it wrote an unbounded trace file (see "It cannot fill your disk" above). 0.1.2 fixes the cause. No ranked table has been produced from a real trace yet, and that first honest table is still the next milestone.
+- The Windows layer has run on a real machine. The first real run produced a ranked table whose accounting line read 99.9% (259,834 ms of 259,995 ms available on 4 CPUs over 65 s), which is the check that makes the table trustworthy. That same run also exposed a bug that wrote an unbounded trace file, fixed in 0.1.2.
 - `costtrace probe <file.etl>` is there for exactly this: it says what a trace contains and whether the decoder is looking for the right thing, so a bad run is diagnosable in one line.
-- **Not done yet:** per-driver time during boot (driver *initialisation* still lands in the System process; DPC/ISR per driver does work), sampled stacks for per-function cost, and splitting services that share one process.
+- Driver DPC and interrupt time is attributed per driver image, resolved against the live driver list when the trace has no kernel image events of its own.
+- **Not done yet:** driver *initialisation* time during boot (it still lands in the System process, because it runs on a thread), sampled stacks for per-function cost, and splitting services that share one process.
 
 ## Layout
 

@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-#define CT_VERSION_STR "0.1.2"
+#define CT_VERSION_STR "0.1.3"
 
 #define CT_MAX_NAME     64
 #define CT_MAX_SERVICES 200
@@ -68,6 +68,13 @@ typedef struct {
     char     service[96];
 } ct_module;
 
+/* One DPC/ISR routine address, before it is known which driver owns it. */
+typedef struct {
+    uint64_t addr;
+    int64_t  dpc, isr;
+    uint64_t count;
+} ct_addr;
+
 typedef struct {
     int      ncpu;
     int64_t  freq;             /* QPC ticks per second */
@@ -77,6 +84,8 @@ typedef struct {
     size_t     nprocs;
     ct_module *mods;
     size_t     nmods;
+    ct_addr   *addrs;          /* routines no trace module owned */
+    size_t     naddrs;
 
     uint64_t ev_total, ev_cswitch, ev_dpc, ev_isr, ev_proc, ev_thread, ev_image;
     uint64_t switches_unattributed;
@@ -95,6 +104,11 @@ void       ct_engine_feed(ct_engine *e, const ct_event *ev);
 void       ct_engine_finish(ct_engine *e, ct_result *r);
 
 void ct_result_free(ct_result *r);
+
+/* Merge the per-address DPC/ISR time into modules, using a module list from
+ * anywhere (trace image events, or the live driver list). Addresses that match
+ * nothing are kept. */
+void ct_resolve_addresses(ct_result *r, const ct_module *mods, size_t nmods);
 
 double ct_ms(int64_t ticks, int64_t freq);
 double ct_wall_ms(const ct_result *r);
@@ -122,6 +136,8 @@ int  ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen);
 int  ct_probe_etl(const wchar_t *etl, ct_buf *out, char *err, size_t errlen);
 void ct_services_annotate(ct_result *r);
 void ct_names_from_live(ct_result *r);
+void ct_attribute_drivers(ct_result *r);
+int  ct_drivers_from_live(ct_module **out, size_t *out_n);
 void ct_services_annotate_drivers(ct_result *r);
 int  ct_boot_prepare(char *err, size_t errlen);
 int  ct_boot_stop(const wchar_t *etl, char *err, size_t errlen);

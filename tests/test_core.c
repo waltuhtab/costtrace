@@ -180,6 +180,57 @@ static void test_driver_time(void)
     ct_engine_free(e);
 }
 
+/* A trace with no kernel image loads (an idle trace) keeps the DPC/ISR routine
+ * addresses, and they are resolved later against the live driver list. */
+static void test_driver_resolution(void)
+{
+    ct_engine *e = ct_engine_new(1, FREQ);
+    ct_result r;
+    ct_event ev;
+    ct_module mods[2];
+
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = CT_EV_DPC; ev.ts = ms(50); ev.start_ts = ms(30); ev.addr = 0xFFFFF80000001234ULL;
+    ct_engine_feed(e, &ev);
+    ev.kind = CT_EV_ISR; ev.ts = ms(60); ev.start_ts = ms(50); ev.addr = 0xFFFFF80000200010ULL;
+    ct_engine_feed(e, &ev);
+    ev.kind = CT_EV_DPC; ev.ts = ms(70); ev.start_ts = ms(65); ev.addr = 0xDEADBEEFULL;
+    ct_engine_feed(e, &ev);
+
+    ct_engine_finish(e, &r);
+    CHECK(r.nmods == 0, "no module images in an idle trace");
+    CHECK(r.naddrs == 3, "3 unresolved routines, got %d", (int)r.naddrs);
+
+    memset(mods, 0, sizeof(mods));
+    snprintf(mods[0].name, sizeof(mods[0].name), "ndis.sys");
+    mods[0].base = 0xFFFFF80000000000ULL; mods[0].size = 0x100000;
+    snprintf(mods[1].name, sizeof(mods[1].name), "tcpip.sys");
+    mods[1].base = 0xFFFFF80000200000ULL; mods[1].size = 0x100000;
+    ct_resolve_addresses(&r, mods, 2);
+
+    CHECK(r.nmods == 2, "two drivers after resolution, got %d", (int)r.nmods);
+    CHECK(r.naddrs == 1, "one routine left unmatched, got %d", (int)r.naddrs);
+    {
+        size_t i;
+        int seen_ndis = 0, seen_tcp = 0;
+        for (i = 0; i < r.nmods; i++) {
+            if (!strcmp(r.mods[i].name, "ndis.sys")) {
+                seen_ndis = 1;
+                CHECK(ct_ms(r.mods[i].dpc, FREQ) > 19.9 && ct_ms(r.mods[i].dpc, FREQ) < 20.1,
+                      "ndis dpc %.1f, expected 20", ct_ms(r.mods[i].dpc, FREQ));
+            }
+            if (!strcmp(r.mods[i].name, "tcpip.sys")) {
+                seen_tcp = 1;
+                CHECK(ct_ms(r.mods[i].isr, FREQ) > 9.9 && ct_ms(r.mods[i].isr, FREQ) < 10.1,
+                      "tcpip isr %.1f, expected 10", ct_ms(r.mods[i].isr, FREQ));
+            }
+        }
+        CHECK(seen_ndis && seen_tcp, "both drivers present");
+    }
+    ct_result_free(&r);
+    ct_engine_free(e);
+}
+
 /* The diff pairs processes by name, sums several processes of the same name,
  * and orders rows by the size of the change. */
 static void test_diff(void)
@@ -252,6 +303,7 @@ int main(void)
     test_unknown_start();
     test_running_at_end();
     test_driver_time();
+    test_driver_resolution();
     test_diff();
     test_no_cswitch();
     if (failures) {
