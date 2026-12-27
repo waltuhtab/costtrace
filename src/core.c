@@ -62,6 +62,7 @@ struct ct_engine {
 
     uint64_t ev_total, ev_cswitch, ev_dpc, ev_isr, ev_proc, ev_thread, ev_image;
     uint64_t switches_unattributed;
+    uint64_t dpc_suspect;
     int      have_cswitch;
 
     int64_t idle_cpu;
@@ -335,6 +336,33 @@ void ct_engine_free(ct_engine *e)
     free(e);
 }
 
+int64_t ct_engine_span(const ct_engine *e)
+{
+    if (!e || !e->have_t) return 0;
+    return e->t_last - e->t_first;
+}
+
+void ct_engine_set_freq(ct_engine *e, int64_t freq)
+{
+    if (e && freq > 0) e->freq = freq;
+}
+
+int ct_calibrate_freq(int64_t span_ticks, double wall_seconds, int64_t *freq)
+{
+    double implied, ratio;
+    int64_t nf;
+    if (!freq || *freq <= 0 || span_ticks <= 0 || wall_seconds <= 0.05) return 0;
+    implied = (double)span_ticks / (double)*freq;
+    ratio = implied / wall_seconds;
+    /* within a factor of two is the normal slack between the session window and
+     * the events actually seen; outside it means a different clock */
+    if (ratio >= 0.5 && ratio <= 2.0) return 0;
+    nf = (int64_t)((double)span_ticks / wall_seconds);
+    if (nf <= 0) return 0;
+    *freq = nf;
+    return 1;
+}
+
 static void note_proc_name(ct_engine *e, uint32_t pid, const char *name)
 {
     ct_proc *p;
@@ -469,7 +497,7 @@ void ct_engine_feed(ct_engine *e, const ct_event *ev)
         int64_t d = ev->ts - ev->start_ts;
         ct_module *m;
         if (ev->kind == CT_EV_DPC) e->ev_dpc++; else e->ev_isr++;
-        if (d < 0) d = 0;
+        if (d < 0 || d > e->freq) { e->dpc_suspect++; d = 0; }
         m = mod_by_addr(e, ev->addr);
         if (m) {
             if (ev->kind == CT_EV_DPC) { m->dpc += d; m->dpc_count++; }
@@ -534,6 +562,7 @@ void ct_engine_finish(ct_engine *e, ct_result *r)
     r->ev_thread = e->ev_thread;
     r->ev_image = e->ev_image;
     r->switches_unattributed = e->switches_unattributed;
+    r->dpc_suspect = e->dpc_suspect;
     r->have_cswitch = e->have_cswitch;
 
     /* threads still running when the trace ended */
@@ -559,6 +588,7 @@ void ct_engine_finish(ct_engine *e, ct_result *r)
     r->idle_cpu = e->idle_cpu;
     r->dpc_total = e->dpc_total;
     r->isr_total = e->isr_total;
+    r->freq_stated = e->freq;
 
     /* copy the process table, skipping the idle pseudo-process */
     r->nprocs = 0;
@@ -763,6 +793,11 @@ static void append_header(const ct_result *r, const char *title, ct_buf *out)
     group_u64(e, sizeof(e), r->ev_image);
     ct_buf_addf(out, "Events %s  (CSwitch %s, process %s, thread %s, image %s)\n",
                 a, b, c, d, e);
+    if (r->freq_recalibrated) {
+        ct_buf_addf(out, "Clock: the trace states %lld Hz but its timestamps say %lld Hz;\n"
+                         "       using the timestamps, so the durations are in the right units.\n",
+                    (long long)r->freq_stated, (long long)r->freq);
+    }
 }
 
 static void append_check(const ct_result *r, ct_buf *out)
@@ -798,6 +833,9 @@ static void append_check(const ct_result *r, ct_buf *out)
     if (r->switches_unattributed)
         ct_buf_addf(out, "Switches with no known start: %llu\n",
                     (unsigned long long)r->switches_unattributed);
+    if (r->dpc_suspect)
+        ct_buf_addf(out, "DPC/ISR samples dropped as impossible (over one second): %llu\n",
+                    (unsigned long long)r->dpc_suspect);
 }
 
 static const char *proc_label(const ct_proc *p, char *buf, size_t cap)

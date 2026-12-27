@@ -89,10 +89,13 @@ typedef struct {
 
     uint64_t ev_total, ev_cswitch, ev_dpc, ev_isr, ev_proc, ev_thread, ev_image;
     uint64_t switches_unattributed;
+    uint64_t dpc_suspect;      /* DPC/ISR samples with impossible durations */
 
     int64_t  idle_cpu;
     int64_t  total_cpu;        /* everything, idle included */
     int64_t  dpc_total, isr_total;
+    int64_t  freq_stated;      /* what the trace claimed, before calibration */
+    int      freq_recalibrated;
     int      have_cswitch;
 } ct_result;
 
@@ -102,6 +105,13 @@ ct_engine *ct_engine_new(int ncpu, int64_t freq);
 void       ct_engine_free(ct_engine *e);
 void       ct_engine_feed(ct_engine *e, const ct_event *ev);
 void       ct_engine_finish(ct_engine *e, ct_result *r);
+int64_t    ct_engine_span(const ct_engine *e);
+void       ct_engine_set_freq(ct_engine *e, int64_t freq);
+
+/* Timestamps are raw, in whatever unit the recorder's clock used. If the stated
+ * frequency and the timestamps disagree about how long the trace lasted, the
+ * timestamps win. Returns 1 when the frequency was changed. */
+int        ct_calibrate_freq(int64_t span_ticks, double wall_seconds, int64_t *freq);
 
 void ct_result_free(ct_result *r);
 

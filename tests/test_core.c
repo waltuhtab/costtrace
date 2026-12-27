@@ -277,6 +277,37 @@ static void test_diff(void)
     ct_engine_free(e2);
 }
 
+/* A trace can carry a clock that does not match the frequency in its header.
+ * The timestamps decide, and the report says so. */
+static void test_clock_calibration(void)
+{
+    ct_engine *e = ct_engine_new(1, 10000000LL);   /* header claims 10 MHz */
+    ct_result r;
+    ct_event ev;
+    int64_t f = 10000000LL;
+
+    /* the events actually run at 2.4 GHz: 2.4e9 ticks is one second */
+    ev = ev_switch(0, 0, 0, 1, 100); ct_engine_feed(e, &ev);
+    ev = ev_switch(2400000000LL, 0, 1, 0, 0); ct_engine_feed(e, &ev);
+
+    /* the trace's own header says the whole thing lasted about a second */
+    CHECK(ct_calibrate_freq(ct_engine_span(e), 1.0, &f) == 1, "should recalibrate");
+    CHECK(f > 2300000000LL && f < 2500000000LL, "calibrated to %.0f", (double)f);
+    ct_engine_set_freq(e, f);
+    ct_engine_finish(e, &r);
+    CHECK(ct_ms(r.procs[0].cpu, r.freq) > 999.0 && ct_ms(r.procs[0].cpu, r.freq) < 1001.0,
+          "one second of CPU, got %.1f ms", ct_ms(r.procs[0].cpu, r.freq));
+
+    /* and it must leave a sane frequency alone */
+    {
+        int64_t g = 10000000LL;
+        CHECK(ct_calibrate_freq(10000000LL, 1.0, &g) == 0, "10 MHz over one second is fine");
+        CHECK(g == 10000000LL, "unchanged");
+    }
+    ct_result_free(&r);
+    ct_engine_free(e);
+}
+
 /* An empty or wrong trace must say so instead of printing a table of zeros. */
 static void test_no_cswitch(void)
 {
@@ -306,6 +337,7 @@ int main(void)
     test_driver_resolution();
     test_diff();
     test_no_cswitch();
+    test_clock_calibration();
     if (failures) {
         printf("%d check(s) failed\n", failures);
         return 1;

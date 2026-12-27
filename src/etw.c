@@ -423,7 +423,24 @@ int ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen)
         return -1;
     }
 
-    ct_engine_finish(e, r);
+    /* The timestamps decide the clock. A trace recorded by another tool can
+     * carry a different clock than the frequency in its header, and then every
+     * duration would be wrong by that factor. If the two disagree about how
+     * long the trace lasted, believe the timestamps. */
+    {
+        int64_t stated = freq;
+        double wall_sec = (double)((int64_t)lf.LogfileHeader.EndTime.QuadPart -
+                                   (int64_t)lf.LogfileHeader.StartTime.QuadPart) / 1e7;
+        int64_t span = ct_engine_span(e);
+        int recal = 0;
+        if (ct_calibrate_freq(span, wall_sec, &freq)) {
+            ct_engine_set_freq(e, freq);
+            recal = 1;
+        }
+        ct_engine_finish(e, r);
+        r->freq_recalibrated = recal;
+        if (recal) r->freq_stated = stated;
+    }
     ct_engine_free(e);
     return 0;
 }
