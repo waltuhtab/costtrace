@@ -204,7 +204,11 @@ int ct_drivers_from_live(ct_module **out, size_t *out_n)
 
     *out = NULL;
     *out_n = 0;
-    if (!EnumDeviceDrivers(NULL, 0, &needed) || needed == 0) return -1;
+    /* The sizing call always fails with ERROR_INSUFFICIENT_BUFFER and fills in
+     * `needed`; its FALSE return is the documented way to ask for the size, not
+     * a failure. Treating it as one made this return before it ever ran. */
+    EnumDeviceDrivers(NULL, 0, &needed);
+    if (needed == 0) return -1;
     bases = (LPVOID *)malloc(needed);
     if (!bases) return -1;
     if (!EnumDeviceDrivers(bases, needed, &needed)) { free(bases); return -1; }

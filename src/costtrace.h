@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-#define CT_VERSION_STR "0.1.3"
+#define CT_VERSION_STR "0.1.4"
 
 #define CT_MAX_NAME     64
 #define CT_MAX_SERVICES 200
