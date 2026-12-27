@@ -180,11 +180,14 @@ int main(void)
         s.file_bytes = (uint64_t)(368.0 * MB);
         CHECK(ct_stop_decide(10.6, &s) == CT_STOP_TIME, "the clock decides when the byte count is unknown");
         CHECK(ct_stop_decide(4.5, &s) == CT_GO, "4.5 s of a 10 s recording must not stop");
+        s.span_s = 8.4;   /* what the 0.1.7 runner run actually produced */
         printf("== the real Windows session: 19 buffers, no buffer size reported\n");
-        printf("stopped after 10.6 s: traces\\idle.etl\n");
+        printf("stopped after 10.3 s: traces\\idle.etl\n");
         ct_buf_init(&b);
-        ct_stop_lines(&b, 10.6, &s);
+        ct_stop_lines(&b, 10.3, &s);
         if (b.p) fputs(b.p, stdout);
+        CHECK(b.p && strstr(b.p, "went to starting the session"),
+              "a trace shorter than the request must say where the time went");
         ct_buf_free(&b);
         printf("\n");
     }

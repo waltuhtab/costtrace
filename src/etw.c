@@ -774,6 +774,7 @@ typedef struct {
     ULONG buffer_size, min_buffers, max_buffers, maximum_file_size;
     ULONG log_file_mode, flush_timer, enable_flags;
     ULONG buffers_written, events_lost, log_buffers_lost, number_of_buffers;
+    int64_t start_time, end_time;   /* the trace's own clock, 100 ns, from the file header */
 } session_state;
 
 static int session_query(session_state *st)
@@ -825,6 +826,8 @@ static int etl_header(const wchar_t *path, session_state *st)
     st->log_buffers_lost = lf.LogfileHeader.BuffersLost;
     st->maximum_file_size = lf.LogfileHeader.MaximumFileSize;
     st->log_file_mode = lf.LogfileHeader.LogFileMode;
+    st->start_time = lf.LogfileHeader.StartTime.QuadPart;
+    st->end_time = lf.LogfileHeader.EndTime.QuadPart;
     CloseTrace(th);
     return st->buffer_size ? 0 : -1;
 }
@@ -966,6 +969,24 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     memset(&st, 0, sizeof(st));
     st.seconds = seconds;
     g_rec = &st;
+    /* Windows takes a moment to create the trace file and start writing, and that
+     * moment is not part of the recording: a 10 s request produced a trace of
+     * 8.4 s. Wait for the first buffer before starting the clock. */
+    {
+        DWORD wait0 = GetTickCount();
+        int announced = 0;
+        for (;;) {
+            session_state ss;
+            if (session_query(&ss) == 0 && ss.buffers_written > 0) break;
+            if ((GetTickCount() - wait0) > 5000) break;
+            if (!announced) {
+                printf("  waiting for the session to start writing...\n");
+                fflush(stdout);
+                announced = 1;
+            }
+            Sleep(100);
+        }
+    }
     t0 = GetTickCount();
     wd = CreateThread(NULL, 0, watchdog_proc, &st, 0, NULL);
     start_watchdog(seconds, max_mb, etl);
@@ -1042,6 +1063,15 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
         session_state hdr;
         int got = have_last ? 1 : (etl_header(etl, &hdr) == 0);
         const session_state *s = have_last ? &last : &hdr;
+        if (got && s->end_time > s->start_time)
+            fin2.span_s = (double)(s->end_time - s->start_time) / 1e7;
+        /* The header is the only place the session's own start and end live, so
+         * read it even when the query answered. */
+        {
+            session_state h2;
+            if (etl_header(etl, &h2) == 0 && h2.end_time > h2.start_time)
+                fin2.span_s = (double)(h2.end_time - h2.start_time) / 1e7;
+        }
         if (got) {
             fin2.buffers_written = s->buffers_written;
             fin2.events_lost = s->events_lost;

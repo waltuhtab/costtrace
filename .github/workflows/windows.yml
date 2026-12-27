@@ -71,9 +71,22 @@ jobs:
           }
 
           if ($log -notmatch 'data written: ([\d.,]+) MB') {
-            $fail += "no 'data written' line: the session counters were not reported"
+            if ($log -match 'data written: not reported by Windows for the kernel logger') {
+              Write-Host "data written: Windows does not report it; the class table weighs the events"
+            } else {
+              $fail += "no data line at all: neither the counters nor the explanation"
+            }
           } else {
             Write-Host "data written: $($matches[1]) MB"
+          }
+
+          if ($log -notmatch 'the trace itself covers ([\d.,]+) s of the (\d+) s asked for') {
+            $fail += "no trace span line: the recording cannot be shown to cover the time it was asked for"
+          } else {
+            $span = [double]($matches[1] -replace ',','')
+            $asked = [int]$matches[2]
+            Write-Host "the trace covers $span s of the $asked s asked for"
+            if ($span -lt ($asked - 1.0)) { $fail += "the trace covers only $span s of the $asked s asked for" }
           }
 
           if ($log -notmatch 'events lost: ([\d,]+), buffers lost: ([\d,]+)') {
@@ -104,8 +117,15 @@ jobs:
 
           if ($log -notmatch 'What the events weigh') {
             $fail += "no per-class table"
+          } elseif ($log -notmatch 'all events\s+([\d,]+)\s+([\d,]+)\s+([\d.,]+)') {
+            $fail += "the per-class table has no total row"
           } else {
-            Write-Host "per-class table present"
+            $events = [int]($matches[1] -replace ',','')
+            $bytes  = [int64]($matches[2] -replace ',','')
+            Write-Host "per-class table: $events events, $bytes bytes"
+            if ($events -lt 1000) { $fail += "only $events events in a 10 s trace" }
+            if ($bytes -le 0) { $fail += "the events weigh nothing" }
+            if ($bytes -gt 256MB) { $fail += "the events weigh $bytes bytes, more than the file cap" }
           }
 
           if ($log -notmatch 'CPU time by process') {

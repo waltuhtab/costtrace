@@ -174,6 +174,7 @@ typedef struct {
     uint64_t data_bytes;     /* buffers written x buffer size */
     uint64_t file_bytes;     /* the file on disk, for reporting only */
     uint64_t events_lost, buffers_lost;
+    double   span_s;         /* how much of it the trace itself covers */
     int      signalled;      /* Ctrl+C or the window closed */
     int      watchdog;       /* the deadline thread gave up on us */
 } ct_stop_state;

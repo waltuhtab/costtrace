@@ -1212,8 +1212,16 @@ void ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s)
                     ? "  (space the trace reserved, not the size of the data)"
                     : "");
     ct_buf_addf(out, "  stopped because %s\n", ct_stop_why(d));
-    if (d == CT_STOP_TIME)
-        ct_buf_addf(out, "  the whole %d s that was asked for is in the file\n", s->seconds);
+    if (s->span_s > 0.0) {
+        ct_buf_addf(out, "  the trace itself covers %.1f s of the %d s asked for", s->span_s, s->seconds);
+        if (s->span_s < (double)s->seconds - 0.5)
+            ct_buf_addf(out, "; %.1f s went to starting the session\n",
+                        (double)s->seconds - s->span_s);
+        else
+            ct_buf_addf(out, "\n");
+    } else if (d == CT_STOP_TIME) {
+        ct_buf_addf(out, "  the %d s that was asked for is in the file\n", s->seconds);
+    }
     if (d == CT_STOP_CAP)
         ct_buf_addf(out, "  short of the %d s asked for; the cap stopped it\n", s->seconds);
 }
