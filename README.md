@@ -92,11 +92,17 @@ that bug: it turned off Ctrl+C processing itself, and it wrote in a file mode
 with no size limit, so a killed recording kept growing until the disk filled.
 0.1.2 makes that impossible:
 
-- The idle trace is written in circular mode with a hard `MaximumFileSize`
-  (256 MB by default, `--max-mb N` to change). Windows itself refuses to let the
-  file grow past that, even if CostTrace is killed and the session outlives it.
+- The idle trace is written in sequential mode, so the file holds every event
+  and its size is the real data (about 24 MB for a minute of idle).
+- The size cap (256 MB by default, `--max-mb N` to change) is enforced by
+  polling the file every 200 ms and stopping the session at it. The cap has a
+  floor of 8 MB and a hard ceiling of 2048 MB and cannot be switched off; ask
+  for something outside that range and it clamps, and says so.
 - A watchdog thread stops the session at the deadline whatever the main thread
-  is doing.
+  is doing, and a separate watchdog process outlives the recorder: if CostTrace
+  is killed, its window closed, or it wedges, the watchdog process stops the
+  session. That is the layer that covers a process dying without running any
+  cleanup, which is how a trace once grew to 4 GB.
 - Ctrl+C, closing the window, logging off and shutting down all stop the
   session, and the tool then asks Windows to confirm it is really gone.
 - `costtrace stop` stops any session left running and cancels an armed boot
@@ -104,7 +110,16 @@ with no size limit, so a killed recording kept growing until the disk filled.
 - The boot trace is recorded into a fixed memory buffer rather than a file, so a
   boot trace nobody stops stops recording when the buffer fills instead of
   growing on disk.
-- Reading a trace refuses anything over 2 GB unless `--force` is passed.
+- Recording prints the cap and the data written as separate numbers, so a
+  preallocated file size can never be mistaken for the amount of data.
+- Reading a trace refuses anything over 2 GB unless `--force` is passed, and
+  refuses a trace whose events cover less than half of the session they came
+  from: a table from the remainder would be wrong in a way nobody could see.
+  The report always prints what the trace covers next to what the session lasted.
+
+Circular file mode was tried first and was wrong: the ring is bounded by the
+buffer pool, not by the file size, so a 256 MB file held only the last 3 seconds
+of a 61 second session. Sequential mode is why the numbers now match the data.
 
 ## Requirements
 
@@ -130,10 +145,12 @@ The output is `build\costtrace.exe`, statically linked, around 200 KB.
 
 ## Status
 
-Version 0.1.4. Honest about what is and is not proven:
+Version 0.1.5. Honest about what is and is not proven:
 
 - The attribution engine (`src/core.c`) is covered by `tests/test_core.c`, which builds a synthetic timeline with a known answer and checks it. Run it with `build.bat test`.
-- The Windows layer has run on a real machine. The first real run produced a ranked table whose accounting line read 99.9% (259,834 ms of 259,995 ms available on 4 CPUs over 65 s), which is the check that makes the table trustworthy. That same run also exposed a bug that wrote an unbounded trace file, fixed in 0.1.2.
+- The Windows layer has run on a real machine, several times. The accounting line read 99.9% on one run (259,834 ms of 259,995 ms available on 4 CPUs over 65 s), which is the check that makes the table trustworthy.
+- Driver attribution has run on a real machine: storage and graphics drivers came out on top with the right millisecond counts, matched from the live driver list.
+- What has not worked yet is the recording mode itself: a circular trace kept only 3 seconds of a 61 second session. Sequential mode replaced it in 0.1.5, and the analysis now refuses a trace that is missing most of its events.
 - `costtrace probe <file.etl>` is there for exactly this: it says what a trace contains and whether the decoder is looking for the right thing, so a bad run is diagnosable in one line.
 - Driver DPC and interrupt time is attributed per driver image, resolved against the live driver list when the trace has no kernel image events of its own.
 - **Not done yet:** driver *initialisation* time during boot (it still lands in the System process, because it runs on a thread), sampled stacks for per-function cost, and splitting services that share one process.

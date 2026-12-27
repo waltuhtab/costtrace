@@ -11,12 +11,14 @@
 #include <stdio.h>
 #include <wchar.h>
 
-#define CT_VERSION_STR "0.1.4"
+#define CT_VERSION_STR "0.1.5"
 
 #define CT_MAX_NAME     64
 #define CT_MAX_SERVICES 200
 
 #define CT_DEFAULT_MAX_MB 256u
+#define CT_MIN_MAX_MB      8u
+#define CT_MAX_MAX_MB   2048u   /* hard ceiling: the cap can never be turned off */
 
 #define CT_PID_UNKNOWN 0xFFFFFFFFu
 #define CT_TID_UNKNOWN 0xFFFFFFFFu
@@ -96,6 +98,8 @@ typedef struct {
     int64_t  dpc_total, isr_total;
     int64_t  freq_stated;      /* what the trace claimed, before calibration */
     int      freq_recalibrated;
+    double   session_sec;      /* how long the session ran */
+    double   covered_sec;      /* how much of it the events in the file cover */
     int      have_cswitch;
 } ct_result;
 
@@ -153,6 +157,7 @@ int  ct_boot_prepare(char *err, size_t errlen);
 int  ct_boot_stop(const wchar_t *etl, char *err, size_t errlen);
 int  ct_run_wpr(const wchar_t *args, int quiet, char *err, size_t errlen);
 int  ct_stop_session(char *err, size_t errlen);
+int  ct_watchdog_main(unsigned parent_pid, int seconds, unsigned max_mb, const wchar_t *etl);
 unsigned long long ct_file_bytes(const wchar_t *path);
 int  ct_is_elevated(void);
 

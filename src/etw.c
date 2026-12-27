@@ -440,6 +440,9 @@ int ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen)
         ct_engine_finish(e, r);
         r->freq_recalibrated = recal;
         if (recal) r->freq_stated = stated;
+        r->session_sec = (double)((int64_t)lf.LogfileHeader.EndTime.QuadPart -
+                                  (int64_t)lf.LogfileHeader.StartTime.QuadPart) / 1e7;
+        r->covered_sec = ct_wall_ms(r) / 1000.0;
     }
     ct_engine_free(e);
     return 0;
@@ -703,6 +706,50 @@ static BOOL WINAPI on_ctrl(DWORD type)
     return TRUE;
 }
 
+/* A second process that outlives this one. If the recorder is killed, its
+ * window closed, or its thread wedged, this still stops the session, which is
+ * what turned one interrupted run into a 4 GB file. */
+static HANDLE g_watchdog_proc;
+
+int ct_watchdog_main(unsigned parent_pid, int seconds, unsigned max_mb, const wchar_t *etl)
+{
+    HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, parent_pid);
+    DWORD t0 = GetTickCount();
+    unsigned long long cap = (unsigned long long)max_mb * 1024ULL * 1024ULL;
+    int limit = seconds + 20;
+
+    for (;;) {
+        if (parent && WaitForSingleObject(parent, 500) == WAIT_OBJECT_0) break;
+        if (!parent) Sleep(500);
+        if ((int)((GetTickCount() - t0) / 1000u) >= limit) break;
+        if (cap && ct_file_bytes(etl) >= cap) break;
+    }
+    stop_kernel_session();
+    if (parent) CloseHandle(parent);
+    return 0;
+}
+
+static int start_watchdog(int seconds, unsigned max_mb, const wchar_t *etl)
+{
+    wchar_t exe[MAX_PATH], cmd[1400];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH)) return -1;
+    _snwprintf(cmd, 1400, L"\"%ls\" --watchdog %lu %d %u \"%ls\"",
+               exe, (unsigned long)GetCurrentProcessId(), seconds, max_mb, etl);
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS,
+                        NULL, NULL, &si, &pi)) {
+        return -1;
+    }
+    CloseHandle(pi.hThread);
+    g_watchdog_proc = pi.hProcess;
+    return 0;
+}
+
 int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, size_t errlen)
 {
     PEVENT_TRACE_PROPERTIES props;
@@ -714,21 +761,33 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     HANDLE wd;
     int reason;
     double secs;
-    unsigned long long bytes;
+    unsigned long long bytes, cap;
     double mb;
 
     if (seconds <= 0) seconds = 60;
-    if (max_mb < 8) max_mb = CT_DEFAULT_MAX_MB;
+    {
+        /* The cap is a safety property, not a preference: it has a floor and a
+         * hard ceiling and no way to switch it off. */
+        unsigned asked = max_mb;
+        if (max_mb == 0) max_mb = CT_DEFAULT_MAX_MB;
+        if (max_mb < CT_MIN_MAX_MB) max_mb = CT_MIN_MAX_MB;
+        if (max_mb > CT_MAX_MAX_MB) max_mb = CT_MAX_MAX_MB;
+        if (asked && asked != max_mb) {
+            printf("size cap: %u MB requested, using %u MB (the cap stays between %u and %u MB)\n",
+                   asked, max_mb, CT_MIN_MAX_MB, CT_MAX_MAX_MB);
+        }
+    }
+    cap = (unsigned long long)max_mb * 1024ULL * 1024ULL;
 
     props = props_alloc(KERNEL_LOGGER_NAMEW, etl, &size);
     if (!props) { set_err(err, errlen, "out of memory"); return -1; }
 
-    /* Circular mode with a hard MaximumFileSize: Windows itself refuses to let
-     * the file grow past this, even if this process is killed and the session
-     * outlives it. Sequential mode has no such limit, which is how a runaway
-     * session once filled a disk. */
-    props->LogFileMode = EVENT_TRACE_FILE_MODE_CIRCULAR;
-    props->MaximumFileSize = max_mb;
+    /* Sequential mode, so the file holds every event and the size is the real
+     * data. Circular mode was tried first and was wrong: a 61 s session left a
+     * 256 MB file holding only the last 3 s, because the ring is bounded by the
+     * buffer pool, not by the file size. Here the cap is enforced by this
+     * process polling the file, and by the watchdog process if this one dies. */
+    props->LogFileMode = EVENT_TRACE_FILE_MODE_SEQUENTIAL;
     props->EnableFlags = EVENT_TRACE_FLAG_PROCESS | EVENT_TRACE_FLAG_THREAD |
                          EVENT_TRACE_FLAG_CSWITCH | EVENT_TRACE_FLAG_IMAGE_LOAD |
                          EVENT_TRACE_FLAG_DPC | EVENT_TRACE_FLAG_INTERRUPT;
@@ -742,8 +801,8 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     if (rc != ERROR_SUCCESS) {
         if (rc == ERROR_ALREADY_EXISTS) {
             set_err(err, errlen,
-                    "the NT Kernel Logger is already running (left over from an earlier run, "
-                    "or held by wpr, xperf or a profiler). Run `costtrace stop`, then try again.");
+                    "the NT Kernel Logger is already running, so a recording was interrupted or\n"
+                    "  another tool (wpr, xperf, a profiler) holds it. Run `costtrace stop`, then retry.");
         } else if (rc == ERROR_ACCESS_DENIED) {
             set_err(err, errlen, "recording needs an elevated (administrator) command prompt");
         } else {
@@ -754,8 +813,8 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
 
     printf("recording %d s of idle into %ls\n", seconds, etl);
     printf("  tracing: process, thread, context switches, image load, DPC, interrupt\n");
-    printf("  the file cannot grow past %u MB; the session ends at %d s at the latest\n",
-           max_mb, seconds);
+    printf("  stops at %d s, or when the file reaches the %u MB cap, whichever comes first\n",
+           seconds, max_mb);
     printf("  press Ctrl+C to stop early\n");
     fflush(stdout);
 
@@ -764,11 +823,17 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     g_rec = &st;
     t0 = GetTickCount();
     wd = CreateThread(NULL, 0, watchdog_proc, &st, 0, NULL);
+    start_watchdog(seconds, max_mb, etl);
     SetConsoleCtrlHandler(on_ctrl, TRUE);
 
-    while (InterlockedCompareExchange(&st.done, 1, 1) == 0) {
+    for (;;) {
+        if (InterlockedCompareExchange(&st.done, 1, 1) == 1) break;
         if ((int)((GetTickCount() - t0) / 1000u) >= seconds) break;
-        Sleep(100);
+        if (ct_file_bytes(etl) >= cap) {
+            InterlockedExchange(&st.reason, 4);
+            break;
+        }
+        Sleep(200);
     }
     SetConsoleCtrlHandler(on_ctrl, FALSE);
     if (InterlockedExchange(&st.done, 1) == 0) InterlockedExchange(&st.reason, 0);
@@ -784,6 +849,7 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
             tries++;
         }
         if (kernel_session_running()) {
+            if (g_watchdog_proc) CloseHandle(g_watchdog_proc);
             g_rec = NULL;
             set_err(err, errlen,
                     "the trace session is still running and will keep writing to the file.\n"
@@ -792,6 +858,7 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
             return -1;
         }
     }
+    if (g_watchdog_proc) { TerminateProcess(g_watchdog_proc, 0); CloseHandle(g_watchdog_proc); g_watchdog_proc = NULL; }
     reason = (int)st.reason;
     g_rec = NULL;
 
@@ -799,11 +866,12 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     bytes = ct_file_bytes(etl);
     mb = (double)bytes / (1024.0 * 1024.0);
     printf("stopped after %.1f s: %ls\n", secs, etl);
-    printf("  %.1f MB written (%.2f MB/s)%s\n", mb, secs > 0 ? mb / secs : 0.0,
-           bytes >= (unsigned long long)max_mb * 1024ULL * 1024ULL
-               ? "  [size cap reached, the oldest part was overwritten]" : "");
+    printf("  data written: %.1f MB of events (%.2f MB/s), against a cap of %u MB\n",
+           mb, secs > 0 ? mb / secs : 0.0, max_mb);
     if (reason == 1) printf("  stopped by Ctrl+C\n");
     if (reason == 3) printf("  stopped because the window was closing\n");
+    if (reason == 4) printf("  stopped at the %u MB cap; the recording is short of %d s\n",
+                            max_mb, seconds);
     if (reason == 2) printf("  stopped by the watchdog, which means the normal stop did not run\n");
     fflush(stdout);
     return 0;

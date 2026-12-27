@@ -793,6 +793,16 @@ static void append_header(const ct_result *r, const char *title, ct_buf *out)
     group_u64(e, sizeof(e), r->ev_image);
     ct_buf_addf(out, "Events %s  (CSwitch %s, process %s, thread %s, image %s)\n",
                 a, b, c, d, e);
+    if (r->session_sec > 0.1 && r->covered_sec > 0.0) {
+        if (r->covered_sec < r->session_sec * 0.9)
+            ct_buf_addf(out,
+                "Coverage: these events span %.2f s of a %.2f s session  <-- INCOMPLETE\n"
+                "          Part of the trace is missing, so the totals below are too low.\n",
+                r->covered_sec, r->session_sec);
+        else
+            ct_buf_addf(out, "Coverage: %.2f s of a %.2f s session\n",
+                        r->covered_sec, r->session_sec);
+    }
     if (r->freq_recalibrated) {
         ct_buf_addf(out, "Clock: the trace states %lld Hz but its timestamps say %lld Hz;\n"
                          "       using the timestamps, so the durations are in the right units.\n",

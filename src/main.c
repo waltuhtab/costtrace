@@ -32,7 +32,8 @@ static const char *USAGE =
 "  costtrace gui\n"
 "        The same thing in a plain window.\n"
 "\n"
-"Options: --max-mb N caps the trace file (default 256 MB), --top N sets how many\n"
+"Options: --max-mb N caps the trace file (8 to 2048 MB, default 256; the cap can\n"
+"not be switched off), --top N sets how many\n"
 "rows to show, --csv prints CSV, --force reads a trace larger than 2 GB.\n"
 "\n"
 "Ranked by CPU time in milliseconds, attributed from context switches, so the\n"
@@ -116,6 +117,12 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "gui")) {
         extern int ct_gui_main(void);
         return ct_gui_main();
+    }
+    if (!strcmp(cmd, "--watchdog")) {
+        /* internal: --watchdog <parent pid> <seconds> <max_mb> <etl> */
+        if (wargc < 6) return 2;
+        return ct_watchdog_main((unsigned)_wtoi(wargv[2]), _wtoi(wargv[3]),
+                                (unsigned)_wtoi(wargv[4]), wargv[5]);
     }
     if (!strcmp(cmd, "stop")) {
         char err[512];
