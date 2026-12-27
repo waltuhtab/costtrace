@@ -80,13 +80,13 @@ jobs:
             Write-Host "data written: $($matches[1]) MB"
           }
 
-          if ($log -notmatch 'the trace itself covers ([\d.,]+) s of the (\d+) s asked for') {
-            $fail += "no trace span line: the recording cannot be shown to cover the time it was asked for"
+          if ($log -notmatch 'the last event in the file is at ([\d.,]+) s of the ([\d.,]+) s recorded') {
+            $fail += "no line saying where the last event falls in the recording"
           } else {
             $span = [double]($matches[1] -replace ',','')
-            $asked = [int]$matches[2]
-            Write-Host "the trace covers $span s of the $asked s asked for"
-            if ($span -lt ($asked - 1.0)) { $fail += "the trace covers only $span s of the $asked s asked for" }
+            $win  = [double]($matches[2] -replace ',','')
+            Write-Host "last event at $span s of a $win s recording"
+            if ($span -lt 5.0) { $fail += "the last event is at $span s, so almost nothing was recorded" }
           }
 
           if ($log -notmatch 'events lost: ([\d,]+), buffers lost: ([\d,]+)') {

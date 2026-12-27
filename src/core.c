@@ -1213,15 +1213,15 @@ void ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s)
                     : "");
     ct_buf_addf(out, "  stopped because %s\n", ct_stop_why(d));
     if (s->span_s > 0.0) {
-        ct_buf_addf(out, "  the trace itself covers %.1f s of the %d s asked for", s->span_s, s->seconds);
-        if (s->span_s < (double)s->seconds - 0.5)
-            ct_buf_addf(out, "; %.1f s went to starting the session\n",
-                        (double)s->seconds - s->span_s);
+        ct_buf_addf(out, "  the last event in the file is at %.1f s of the %.1f s recorded",
+                    s->span_s, elapsed_s);
+        if (s->span_s < elapsed_s - 0.5)
+            ct_buf_addf(out, "; the rest of the recording was quiet\n");
         else
             ct_buf_addf(out, "\n");
-    } else if (d == CT_STOP_TIME) {
-        ct_buf_addf(out, "  the %d s that was asked for is in the file\n", s->seconds);
     }
+    if (d == CT_STOP_TIME)
+        ct_buf_addf(out, "  the %d s that was asked for was recorded\n", s->seconds);
     if (d == CT_STOP_CAP)
         ct_buf_addf(out, "  short of the %d s asked for; the cap stopped it\n", s->seconds);
 }

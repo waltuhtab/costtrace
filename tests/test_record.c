@@ -186,8 +186,8 @@ int main(void)
         ct_buf_init(&b);
         ct_stop_lines(&b, 10.3, &s);
         if (b.p) fputs(b.p, stdout);
-        CHECK(b.p && strstr(b.p, "went to starting the session"),
-              "a trace shorter than the request must say where the time went");
+        CHECK(b.p && strstr(b.p, "the rest of the recording was quiet"),
+              "a trace whose last event is early must say so");
         ct_buf_free(&b);
         printf("\n");
     }
