@@ -1,0 +1,127 @@
+/* costtrace.h - CostTrace, a Windows boot/idle cost tracer.
+ *
+ * The analysis engine (core.c) is plain C with no OS dependency so it can be
+ * tested anywhere; the Windows layer (etw.c, services.c) feeds it events.
+ */
+#ifndef COSTTRACE_H
+#define COSTTRACE_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <wchar.h>
+
+#define CT_VERSION_STR "0.1.0"
+
+#define CT_MAX_NAME     64
+#define CT_MAX_SERVICES 200
+
+#define CT_PID_UNKNOWN 0xFFFFFFFFu
+#define CT_TID_UNKNOWN 0xFFFFFFFFu
+
+enum ct_event_kind {
+    CT_EV_CSWITCH = 1,
+    CT_EV_THREAD_START,
+    CT_EV_THREAD_RUNDOWN,
+    CT_EV_PROCESS_START,
+    CT_EV_PROCESS_RUNDOWN,
+    CT_EV_PROCESS_STOP,
+    CT_EV_IMAGE_LOAD,
+    CT_EV_DPC,
+    CT_EV_ISR
+};
+
+/* One decoded event. The Windows layer fills this in; nothing else touches ETW. */
+typedef struct {
+    int      kind;
+    int64_t  ts;        /* event timestamp, QPC ticks */
+    int64_t  start_ts;  /* DPC/ISR: when the interrupt/DPC began */
+    uint32_t pid;       /* process id from the event, or CT_PID_UNKNOWN */
+    uint32_t tid;       /* thread id from the event, or CT_TID_UNKNOWN */
+    uint32_t old_tid;   /* CSWITCH: thread that was switched out */
+    uint32_t new_tid;   /* CSWITCH: thread that was switched in */
+    unsigned cpu;       /* processor the event was logged on */
+    uint64_t addr;      /* DPC/ISR routine, or image base */
+    uint64_t size;      /* image size */
+    const char *name;   /* process image name / module file name (UTF-8), or NULL */
+    int      kernel_image;
+} ct_event;
+
+typedef struct {
+    uint32_t pid;
+    char     name[CT_MAX_NAME];
+    char     services[CT_MAX_SERVICES];
+    int64_t  cpu;              /* ticks of CPU time attributed to this process */
+    uint64_t switches;
+    uint64_t threads;
+    int64_t  first_ts, last_ts;
+    int      is_idle;
+} ct_proc;
+
+typedef struct {
+    char     name[CT_MAX_NAME];
+    uint64_t base, size;
+    int64_t  dpc, isr;         /* ticks */
+    uint64_t dpc_count, isr_count;
+    char     service[96];
+} ct_module;
+
+typedef struct {
+    int      ncpu;
+    int64_t  freq;             /* QPC ticks per second */
+    int64_t  t_first, t_last;  /* span of the events we actually saw */
+
+    ct_proc   *procs;
+    size_t     nprocs;
+    ct_module *mods;
+    size_t     nmods;
+
+    uint64_t ev_total, ev_cswitch, ev_dpc, ev_isr, ev_proc, ev_thread, ev_image;
+    uint64_t switches_unattributed;
+
+    int64_t  idle_cpu;
+    int64_t  total_cpu;        /* everything, idle included */
+    int64_t  dpc_total, isr_total;
+    int      have_cswitch;
+} ct_result;
+
+typedef struct ct_engine ct_engine;
+
+ct_engine *ct_engine_new(int ncpu, int64_t freq);
+void       ct_engine_free(ct_engine *e);
+void       ct_engine_feed(ct_engine *e, const ct_event *ev);
+void       ct_engine_finish(ct_engine *e, ct_result *r);
+
+void ct_result_free(ct_result *r);
+
+double ct_ms(int64_t ticks, int64_t freq);
+double ct_wall_ms(const ct_result *r);
+
+/* Text rendering. Portable: writes into a growable buffer so the CLI can print
+ * it and the GUI can show it without duplicating any logic. */
+typedef struct {
+    char  *p;
+    size_t len, cap;
+} ct_buf;
+
+void ct_buf_init(ct_buf *b);
+void ct_buf_free(ct_buf *b);
+void ct_buf_addf(ct_buf *b, const char *fmt, ...);
+
+void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out);
+void ct_report_csv(const ct_result *r, ct_buf *out);
+void ct_diff_text(const ct_result *a, const ct_result *b,
+                  const char *label_a, const char *label_b, int topn, ct_buf *out);
+void ct_diff_csv(const ct_result *a, const ct_result *b, ct_buf *out);
+
+/* Windows layer (etw.c, services.c). */
+int  ct_record_idle(const wchar_t *etl, int seconds, char *err, size_t errlen);
+int  ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen);
+void ct_services_annotate(ct_result *r);
+void ct_services_annotate_drivers(ct_result *r);
+int  ct_boot_prepare(char *err, size_t errlen);
+int  ct_boot_stop(const wchar_t *etl, char *err, size_t errlen);
+int  ct_run_wpr(const wchar_t *args, char *err, size_t errlen);
+int  ct_is_elevated(void);
+
+#endif /* COSTTRACE_H */

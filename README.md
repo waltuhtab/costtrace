@@ -1,0 +1,118 @@
+# CostTrace
+
+What Windows is actually spending its time on, in milliseconds, from an ETW trace of a boot or of a minute of idle. One native executable. No installer, no .NET, no Windows ADK.
+
+```
+  #  PROCESS                    PID     CPU ms    TOTAL     BUSY   SWITCHES  SERVICES
+  1  svchost.exe               1024   12,404.1    24.1%    61.2%     88,204  Dnscache,Dhcp
+  2  MsMpEng.exe               2216    3,118.0     6.1%    15.4%     22,910  WinDefend
+  3  dwm.exe                   1180    1,902.4     3.7%     9.4%     12,441  -
+     IDLE                                33,900.2    65.9%
+     BUSY (all processes)                17,509.6
+Accounted for 51,409.8 ms of 51,440.0 ms available (99.9%)  OK
+```
+
+## What it does
+
+- **Records** a trace of a period of idle (`costtrace idle 60`) or of the next boot (`costtrace boot-prep`, reboot, `costtrace boot-stop boot.etl`).
+- **Attributes** the time to processes, to the services running inside them, and to drivers (DPC and interrupt time).
+- **Prints** a ranked table with milliseconds and percentages, plus a check line that says how much of the machine's time the table actually accounts for.
+- **Diffs** two traces, so a before/after comparison is one command: `costtrace diff before.etl after.etl`.
+- **Shows the same thing in a window** (`costtrace gui`): a list view and four buttons, stock Win32 controls, no framework.
+
+## Why the numbers add up
+
+CPU time here is not sampled and not estimated. Every context switch event names the thread that stopped running and the thread that started, with a timestamp, so the gap between a thread's switch-in and its switch-out is time that thread really used. Summing that per thread and grouping by process gives exact CPU time per process. Idle is tracked per processor the same way, so the process rows plus idle tile the whole timeline.
+
+That gives a property worth having: the table has to add up. CostTrace prints how much of `wall time x processors` it accounted for, and says `OUT OF RANGE` instead of showing a table it cannot vouch for. A mis-parsed trace fails loudly instead of looking plausible.
+
+## What already exists, and what this adds
+
+Everything here is built on Windows' own event tracing, and several tools already read those traces. This is what they are, and where CostTrace is different.
+
+| Tool | What it is | Where it stops |
+| --- | --- | --- |
+| Windows Performance Recorder (`wpr.exe`) | Records traces. Ships inside Windows 10, so no ADK is needed to record. | Records only; it does not answer anything. |
+| Windows Performance Analyzer (WPA) | The deep analyser. GUI, graphs, boot phases, per-process and per-driver tables. In the Windows ADK, also a Store app. | An expert GUI. Reading it takes days, and it is not scriptable into a one-line answer or a diff. |
+| `xperf` | The old command line for the same engine, in the ADK. `xperf -a dumper` dumps raw events as CSV. | Raw events, or a CSV you then have to aggregate yourself. Deprecated in favour of WPR/WPA. |
+| PerfView (MIT, Microsoft) | Sampling profiler with a "By Name" exclusive-cost view. | Needs .NET. Sampling, not exact per-process CPU. Oriented to .NET stacks. |
+| ETWAnalyzer (MIT, Siemens Healthineers) | Command line ETW queries including `-dump CPU`, which prints CPU per process and per method, plus diffs. The closest thing to this tool. | Needs .NET. Two-step (extract, then dump). A 30-command Swiss army knife: no boot-phase view, no service or driver attribution, and no self-check on the arithmetic. |
+| Autoruns (Sysinternals) | Inventory of everything that starts automatically. | No timings at all. Tells you what loads, not what costs. |
+| Process Monitor (Sysinternals) | Live log of file, registry and network operations with durations. | A firehose of individual events, not a ranking, and no CPU time. |
+
+So the ranked-table idea is not new, and this tool does not pretend otherwise. What is new here is the packaging and the two things the others do not do: a single native exe with no runtime and no ADK, and a table that proves its own arithmetic. Recording a boot trace uses the in-box `wpr.exe` (it is the only sane way to arm an autologger), and every byte of the analysis is CostTrace's own.
+
+## Commands
+
+```
+costtrace idle [seconds] [-o file.etl] [--top N] [--csv]
+costtrace show <file.etl> [--top N] [--csv]
+costtrace diff <before.etl> <after.etl> [--top N] [--csv]
+costtrace boot-prep
+costtrace boot-stop <file.etl> [--top N] [--csv]
+costtrace gui
+```
+
+A boot trace, start to finish, in an administrator Command Prompt:
+
+```
+costtrace boot-prep
+shutdown /r /t 0
+costtrace boot-stop C:\traces\boot.etl
+```
+
+Recording needs an administrator prompt. Reading a trace does not.
+
+## Reading the table
+
+- **CPU ms** - CPU time attributed to the process, across all its threads.
+- **TOTAL** - share of the whole machine's capacity over the trace (all processors).
+- **BUSY** - share of the time that was not idle. This is the "who is eating my machine" column.
+- **SWITCHES** - context switches into that process. A high number with low CPU means a lot of short wake-ups.
+- **SERVICES** - the services hosted in that process, from the local service database. Several services in one `svchost.exe` cannot be told apart from a trace, so they are listed together and marked `(+N in this process)`.
+- **DPC/ISR by driver** - time the kernel spent in driver code on behalf of interrupts. It is already inside the process rows above (whoever was running when the interrupt arrived), so it is a breakdown, not an addition.
+
+## Requirements
+
+- Windows 10 or Windows 11, x64. They share one NT version, so one build covers both.
+- Administrator rights to record. None to read.
+- Nothing else. `wpr.exe` comes with Windows.
+
+## Build
+
+With MSVC, from a "x64 Native Tools Command Prompt":
+
+```
+build.bat
+```
+
+With MinGW-w64:
+
+```
+build-mingw.bat
+```
+
+The output is `build\costtrace.exe`, statically linked, around 200 KB.
+
+## Status
+
+Version 0.1.0. Honest about what is and is not proven:
+
+- The attribution engine (`src/core.c`) is covered by `tests/test_core.c`, which builds a synthetic timeline with a known answer and checks it. Run it with `build.bat test`.
+- The Windows layer (`src/etw.c`, `src/services.c`) compiles clean and follows the event layouts from Microsoft's own reader, but it has not been run on a real machine yet. The first run is the test: it prints the accounting check, and anything that does not add up is visible in that line rather than hidden in the table.
+- **Not done yet:** per-driver time during boot (driver *initialisation* still lands in the System process; DPC/ISR per driver does work), sampled stacks for per-function cost, and splitting services that share one process.
+
+## Layout
+
+```
+src/core.c       attribution, tables, diff, text (no OS calls, testable anywhere)
+src/etw.c        recording and ETW decoding
+src/services.c   service names for processes and drivers
+src/main.c       command line
+src/gui.c        Win32 window over the same code
+tests/           synthetic-trace checks for the arithmetic
+tools/           icon generator (SVG-free, pure PIL, redraws every size)
+assets/          icon, previews, version resource
+```
+
+MIT licensed.

@@ -1,0 +1,191 @@
+/* main.c - the command line. This is the real tool; the GUI is a shell over
+ * the same functions.
+ */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "costtrace.h"
+
+static const char *USAGE =
+"CostTrace " CT_VERSION_STR " - what Windows is actually spending its time on.\n"
+"\n"
+"  costtrace idle [seconds] [-o file.etl] [--top N] [--csv]\n"
+"        Record N seconds (default 60) of this machine, then rank the cost.\n"
+"  costtrace show <file.etl> [--top N] [--csv]\n"
+"        Rank an existing trace.\n"
+"  costtrace diff <before.etl> <after.etl> [--top N] [--csv]\n"
+"        Compare two traces: what got cheaper, what got worse.\n"
+"  costtrace boot-prep\n"
+"        Arm the next boot, then reboot. Needs an administrator prompt.\n"
+"  costtrace boot-stop <file.etl> [--top N]\n"
+"        Save the boot trace after the reboot and rank it.\n"
+"  costtrace gui\n"
+"        The same thing in a plain window.\n"
+"\n"
+"Ranked by CPU time in milliseconds, attributed from context switches, so the\n"
+"numbers add up instead of being estimated. Recording needs an administrator\n"
+"prompt; reading a trace does not.\n";
+
+static void say(const char *s) { fputs(s, stdout); fflush(stdout); }
+
+static int fail(const char *err)
+{
+    fprintf(stderr, "costtrace: %s\n", err);
+    return 1;
+}
+
+static void default_etl(wchar_t *out, size_t cap, const wchar_t *stem)
+{
+    wchar_t home[MAX_PATH];
+    SYSTEMTIME st;
+    if (!GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH)) wcscpy(home, L".");
+    _snwprintf(out, cap, L"%ls\\costtrace", home);
+    CreateDirectoryW(out, NULL);
+    GetLocalTime(&st);
+    _snwprintf(out, cap, L"%ls\\costtrace\\%ls-%04d%02d%02d-%02d%02d%02d.etl",
+               home, stem, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+}
+
+static int analyze_and_print(const wchar_t *etl, int topn, int csv, const char *title)
+{
+    ct_result r;
+    char err[512];
+    ct_buf b;
+
+    if (ct_analyze_etl(etl, &r, err, sizeof(err)) != 0) return fail(err);
+    ct_services_annotate(&r);
+    ct_services_annotate_drivers(&r);
+
+    ct_buf_init(&b);
+    if (csv) ct_report_csv(&r, &b);
+    else ct_report_text(&r, title, topn, &b);
+    if (b.p) say(b.p);
+    ct_buf_free(&b);
+    ct_result_free(&r);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    wchar_t **wargv;
+    int wargc = 0, i;
+    const char *cmd;
+    char cmdbuf[64];
+
+    (void)argc; (void)argv;
+    SetConsoleOutputCP(CP_UTF8);
+    wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (!wargv || wargc < 2) { say(USAGE); return wargc ? 0 : 1; }
+
+    WideCharToMultiByte(CP_UTF8, 0, wargv[1], -1, cmdbuf, sizeof(cmdbuf), NULL, NULL);
+    cmd = cmdbuf;
+
+    if (!strcmp(cmd, "help") || !strcmp(cmd, "-h") || !strcmp(cmd, "--help")) {
+        say(USAGE);
+        return 0;
+    }
+    if (!strcmp(cmd, "gui")) {
+        extern int ct_gui_main(void);
+        return ct_gui_main();
+    }
+
+    /* options */
+    {
+        int topn = 15, csv = 0, seconds = 60;
+        const wchar_t *files[3] = {0, 0, 0};
+        int nfiles = 0;
+        wchar_t out[1024];
+
+        out[0] = 0;
+        for (i = 2; i < wargc; i++) {
+            char a[512];
+            WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, a, sizeof(a), NULL, NULL);
+            if (!strcmp(a, "--top") && i + 1 < wargc) {
+                topn = _wtoi(wargv[++i]);
+                if (topn <= 0) topn = 0;
+            } else if (!strcmp(a, "--csv")) {
+                csv = 1;
+            } else if ((!strcmp(a, "-o") || !strcmp(a, "--out")) && i + 1 < wargc) {
+                wcscpy(out, wargv[++i]);
+            } else if (a[0] == '-') {
+                fprintf(stderr, "costtrace: unknown option %s\n", a);
+                return 2;
+            } else if (nfiles < 3) {
+                files[nfiles++] = wargv[i];
+            }
+        }
+
+        if (!strcmp(cmd, "idle")) {
+            char err[512];
+            if (nfiles > 0) seconds = _wtoi(files[0]);
+            if (seconds <= 0) seconds = 60;
+            if (!ct_is_elevated())
+                return fail("recording needs an administrator prompt.\n"
+                            "  Open Command Prompt as administrator and run the same command again.");
+            if (!out[0]) default_etl(out, 1024, L"idle");
+            if (ct_record_idle(out, seconds, err, sizeof(err)) != 0) return fail(err);
+            return analyze_and_print(out, topn, csv, "idle");
+        }
+
+        if (!strcmp(cmd, "show")) {
+            if (nfiles < 1) { say(USAGE); return 2; }
+            return analyze_and_print(files[0], topn, csv, "trace");
+        }
+
+        if (!strcmp(cmd, "boot-prep")) {
+            char err[512];
+            int rc;
+            if (!ct_is_elevated())
+                return fail("arming the next boot needs an administrator prompt.");
+            rc = ct_boot_prepare(err, sizeof(err));
+            if (rc < 0) return fail(err);
+            say(rc == 1 ? "armed with the built-in CPU profile.\n"
+                        : "armed with the CostTrace boot profile.\n");
+            say("Now reboot. When you are back at the desktop, run:\n"
+                "  costtrace boot-stop C:\\traces\\boot.etl\n");
+            return 0;
+        }
+
+        if (!strcmp(cmd, "boot-stop")) {
+            char err[512];
+            if (nfiles < 1) { say(USAGE); return 2; }
+            if (!ct_is_elevated())
+                return fail("saving the boot trace needs an administrator prompt.");
+            if (ct_boot_stop(files[0], err, sizeof(err)) != 0) return fail(err);
+            return analyze_and_print(files[0], topn, csv, "boot");
+        }
+
+        if (!strcmp(cmd, "diff")) {
+            ct_result a, b;
+            char err[512];
+            ct_buf buf;
+            char la[512], lb[512];
+            if (nfiles < 2) { say(USAGE); return 2; }
+            if (ct_analyze_etl(files[0], &a, err, sizeof(err)) != 0) return fail(err);
+            if (ct_analyze_etl(files[1], &b, err, sizeof(err)) != 0) {
+                ct_result_free(&a);
+                return fail(err);
+            }
+            ct_services_annotate(&a);
+            ct_services_annotate(&b);
+            WideCharToMultiByte(CP_UTF8, 0, files[0], -1, la, sizeof(la), NULL, NULL);
+            WideCharToMultiByte(CP_UTF8, 0, files[1], -1, lb, sizeof(lb), NULL, NULL);
+            ct_buf_init(&buf);
+            if (csv) ct_diff_csv(&a, &b, &buf);
+            else ct_diff_text(&a, &b, la, lb, topn, &buf);
+            if (buf.p) say(buf.p);
+            ct_buf_free(&buf);
+            ct_result_free(&a);
+            ct_result_free(&b);
+            return 0;
+        }
+    }
+
+    fprintf(stderr, "costtrace: unknown command '%s'\n\n", cmd);
+    say(USAGE);
+    return 2;
+}

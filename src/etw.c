@@ -1,0 +1,617 @@
+/* etw.c - recording and decoding on Windows.
+ *
+ * Two jobs:
+ *   1. Record. For a period of idle we start the NT Kernel Logger ourselves
+ *      (no install, no ADK). For a boot trace the recording has to begin
+ *      before any of our code runs, so boot-prep hands that to wpr.exe, which
+ *      ships inside Windows 10 and needs no ADK either.
+ *   2. Decode. OpenTrace/ProcessTrace over the .etl, translate the classic
+ *      kernel events into ct_event, and let core.c do the arithmetic.
+ *
+ * Event layouts below come from the MOF class definitions as implemented in
+ * Microsoft's own reader (perfview, src/TraceEvent/Parsers/KernelTraceEventParser.cs):
+ *   Thread   class 3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c
+ *     type 1 Start, 2 Stop, 3 DCStart, 4 DCStop, 36 CSwitch
+ *     CSwitch payload (v2, 24 bytes): uint32 NewThreadId, uint32 OldThreadId, ...
+ *   Process  class 3d6fa8d0-fe05-11d0-9dda-00c04fd7ba7c
+ *     type 1 Start, 2 Stop, 3 DCStart, 4 DCStop
+ *   Image    class 2cb15d1d-5fc1-11d2-abe1-00a0c911f518
+ *     type 10 Load, 3 DCStart
+ *     payload: uint64 ImageBase, uint32 ImageSize, uint32 ProcessId, ...
+ *   PerfInfo class ce1dbfb4-137e-4da6-87b0-3f59aa102cbc
+ *     type 68 DPC, 50/67 ISR, 66 ThreadedDPC, 69 TimerDPC
+ *     payload: int64 InitialTimeQPC, uint64 Routine
+ *
+ * Where a field offset depends on the event version, every plausible offset is
+ * tried and the result is validated as an image name, so a version we did not
+ * anticipate degrades to "pid:1234" instead of to a wrong name.
+ */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdarg.h>
+#include <evntrace.h>
+#include <evntcons.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "costtrace.h"
+
+#ifndef EVENT_TRACE_FLAG_CSWITCH
+#define EVENT_TRACE_FLAG_CSWITCH 0x00000010
+#endif
+#ifndef EVENT_HEADER_FLAG_CLASSIC_HEADER
+#define EVENT_HEADER_FLAG_CLASSIC_HEADER 0x00000100
+#endif
+#ifndef PROCESS_TRACE_MODE_RAW_TIMESTAMP
+#define PROCESS_TRACE_MODE_RAW_TIMESTAMP 0x00000004
+#endif
+
+static const GUID G_PROCESS = {0x3d6fa8d0, 0xfe05, 0x11d0,
+                               {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
+static const GUID G_THREAD = {0x3d6fa8d1, 0xfe05, 0x11d0,
+                              {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
+static const GUID G_IMAGE = {0x2cb15d1d, 0x5fc1, 0x11d2,
+                             {0xab, 0xe1, 0x00, 0xa0, 0xc9, 0x11, 0xf5, 0x18}};
+static const GUID G_PERFINFO = {0xce1dbfb4, 0x137e, 0x4da6,
+                                {0x87, 0xb0, 0x3f, 0x59, 0xaa, 0x10, 0x2c, 0xbc}};
+
+static ct_engine *g_engine;
+static volatile LONG g_stop;
+
+/* ------------------------------------------------------------------ */
+/* error text                                                          */
+/* ------------------------------------------------------------------ */
+
+static void set_err(char *err, size_t cap, const char *fmt, ...)
+{
+    va_list ap;
+    if (!err || !cap) return;
+    va_start(ap, fmt);
+    vsnprintf(err, cap, fmt, ap);
+    va_end(ap);
+}
+
+static void win_err(char *err, size_t cap, const char *what, DWORD code)
+{
+    wchar_t wbuf[512];
+    char buf[1024];
+    DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                             NULL, code, 0, wbuf, 512, NULL);
+    if (n) {
+        WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, buf, sizeof(buf), NULL, NULL);
+        /* strip trailing newline */
+        {
+            size_t l = strlen(buf);
+            while (l && (buf[l - 1] == '\n' || buf[l - 1] == '\r')) buf[--l] = 0;
+        }
+        set_err(err, cap, "%s (Windows error %lu: %s)", what, (unsigned long)code, buf);
+    } else {
+        set_err(err, cap, "%s (Windows error %lu)", what, (unsigned long)code);
+    }
+}
+
+int ct_is_elevated(void)
+{
+    HANDLE tok;
+    TOKEN_ELEVATION el;
+    DWORD sz = sizeof(el);
+    int admin = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return 0;
+    if (GetTokenInformation(tok, TokenElevation, &el, sz, &sz)) admin = el.TokenIsElevated ? 1 : 0;
+    CloseHandle(tok);
+    return admin;
+}
+
+/* ------------------------------------------------------------------ */
+/* payload helpers                                                     */
+/* ------------------------------------------------------------------ */
+
+static uint32_t rd_u32(const unsigned char *d, uint16_t len, int off)
+{
+    uint32_t v = 0;
+    if (off < 0 || (size_t)off + 4 > (size_t)len) return 0;
+    memcpy(&v, d + off, 4);
+    return v;
+}
+
+static uint64_t rd_u64(const unsigned char *d, uint16_t len, int off)
+{
+    uint64_t v = 0;
+    if (off < 0 || (size_t)off + 8 > (size_t)len) return 0;
+    memcpy(&v, d + off, 8);
+    return v;
+}
+
+/* Null-terminated UTF-8 string inside the payload, copied as-is. */
+static int rd_utf8(const unsigned char *d, uint16_t len, int off, char *out, size_t cap)
+{
+    size_t i;
+    if (off < 0 || (size_t)off >= (size_t)len) return 0;
+    for (i = 0; off + (int)i < (int)len && i + 1 < cap && i < 256; i++) {
+        unsigned char c = d[off + i];
+        if (c == 0) break;
+        if (c < 0x20 || c == 0x7f) return 0;   /* not text: wrong offset */
+        out[i] = (char)c;
+    }
+    out[i] = 0;
+    return (int)i;
+}
+
+static void base_name(const char *path, char *out, size_t cap)
+{
+    const char *p = path, *q;
+    for (q = path; *q; q++) if (*q == '\\' || *q == '/') p = q + 1;
+    snprintf(out, cap, "%s", p);
+}
+
+/* Does this look like a program image rather than a fragment of something else? */
+static int looks_like_image(const char *s)
+{
+    size_t n = strlen(s);
+    const char *dot;
+    if (n < 4 || n > 240) return 0;
+    dot = strrchr(s, '.');
+    if (!dot) return 0;
+    return _stricmp(dot, ".exe") == 0 || _stricmp(dot, ".dll") == 0 ||
+           _stricmp(dot, ".sys") == 0 || _stricmp(dot, ".com") == 0 ||
+           _stricmp(dot, ".cpl") == 0 || _stricmp(dot, ".drv") == 0 ||
+           _stricmp(dot, ".ocx") == 0 || _stricmp(dot, ".efi") == 0;
+}
+
+/* A TOKEN_USER/SID blob sits before the image name in newer Process layouts. */
+static int skip_sid(const unsigned char *d, uint16_t len, int off)
+{
+    uint32_t first = rd_u32(d, len, off);
+    int count;
+    if (first == 0) return off + 4;
+    if ((size_t)off + 16 + 8 > (size_t)len) return off;
+    count = d[off + 16 + 1];
+    return off + 16 + 8 + 4 * count;
+}
+
+/* For classic (MOF) events ETW fills EventDescriptor.Id with the event Type,
+ * which is what Microsoft's reader dispatches on; Opcode carries the same value
+ * on some builds, so either one identifies the event. */
+static int ev_type(const EVENT_HEADER *h)
+{
+    return h->EventDescriptor.Id ? (int)h->EventDescriptor.Id : (int)h->EventDescriptor.Opcode;
+}
+
+/* ------------------------------------------------------------------ */
+/* decoders                                                            */
+/* ------------------------------------------------------------------ */
+
+static void dec_process(ct_engine *e, const EVENT_HEADER *h,
+                        const unsigned char *d, uint16_t len)
+{
+    ct_event ev;
+    int ver = (int)(int)h->EventDescriptor.Version;
+    char name[CT_MAX_NAME];
+    int offs[4];
+    int n = 0, i;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = (ev_type(h) == 1) ? CT_EV_PROCESS_START : CT_EV_PROCESS_RUNDOWN;
+    ev.ts = (int64_t)h->TimeStamp.QuadPart;
+    ev.pid = h->ProcessId;
+    ev.tid = CT_TID_UNKNOWN;
+
+    if (ver >= 1) {
+        uint32_t p = rd_u32(d, len, 8);
+        if (p) ev.pid = p;
+    } else if (len >= 8) {
+        uint64_t p = rd_u64(d, len, 0);
+        if (p) ev.pid = (uint32_t)p;
+    }
+    if (ev.pid == CT_PID_UNKNOWN) return;
+
+    /* Candidate offsets for ImageFileName, newest layout first. */
+    if (ver >= 4) offs[n++] = skip_sid(d, len, 36);
+    offs[n++] = (ver >= 3) ? 36 : 28;
+    offs[n++] = (ver >= 3) ? 32 : 24;
+    offs[n++] = 20;
+
+    name[0] = 0;
+    for (i = 0; i < n; i++) {
+        char raw[300];
+        if (!rd_utf8(d, len, offs[i], raw, sizeof(raw))) continue;
+        if (looks_like_image(raw)) { base_name(raw, name, sizeof(name)); break; }
+    }
+    ev.name = name[0] ? name : NULL;
+    ct_engine_feed(e, &ev);
+}
+
+static void dec_thread(ct_engine *e, const EVENT_HEADER *h,
+                       const unsigned char *d, uint16_t len)
+{
+    ct_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = (ev_type(h) == 1) ? CT_EV_THREAD_START : CT_EV_THREAD_RUNDOWN;
+    ev.ts = (int64_t)h->TimeStamp.QuadPart;
+    ev.pid = h->ProcessId;
+    ev.tid = rd_u32(d, len, 4);
+    if (ev.tid == 0 || ev.tid == CT_TID_UNKNOWN) ev.tid = h->ThreadId;
+    if (ev.tid == CT_TID_UNKNOWN) return;
+    if (ev.pid == CT_PID_UNKNOWN) {
+        uint32_t p = rd_u32(d, len, 0);
+        if (p) ev.pid = p;
+    }
+    ct_engine_feed(e, &ev);
+}
+
+static void dec_cswitch(ct_engine *e, const EVENT_HEADER *h,
+                        const unsigned char *d, uint16_t len,
+                        unsigned cpu)
+{
+    ct_event ev;
+    if (len < 8) return;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = CT_EV_CSWITCH;
+    ev.ts = (int64_t)h->TimeStamp.QuadPart;
+    ev.pid = h->ProcessId;              /* the thread being switched in */
+    ev.new_tid = rd_u32(d, len, 0);
+    ev.old_tid = rd_u32(d, len, 4);
+    ev.tid = h->ThreadId;
+    if (ev.tid == CT_TID_UNKNOWN || ev.tid == 0) ev.tid = ev.new_tid;
+    if (ev.new_tid == 0 && ev.tid != 0) ev.new_tid = ev.tid;
+    ev.cpu = cpu;
+    ct_engine_feed(e, &ev);
+}
+
+static void dec_image(ct_engine *e, const EVENT_HEADER *h,
+                      const unsigned char *d, uint16_t len)
+{
+    ct_event ev;
+    int ver = (int)(int)h->EventDescriptor.Version;
+    int nameoff;
+    wchar_t wname[300];
+    char name[CT_MAX_NAME];
+    uint64_t base = rd_u64(d, len, 0);
+    uint32_t size = rd_u32(d, len, 8);
+    uint32_t pid;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = CT_EV_IMAGE_LOAD;
+    ev.ts = (int64_t)h->TimeStamp.QuadPart;
+    ev.pid = h->ProcessId;
+    ev.addr = base;
+    ev.size = size;
+
+    if (ver >= 1) {
+        uint32_t p = rd_u32(d, len, 16);
+        if (p || h->ProcessId == CT_PID_UNKNOWN) ev.pid = p;
+    }
+    pid = ev.pid;
+    ev.kernel_image = (pid == 0) ? 1 : 0;
+
+    if (ver >= 2) nameoff = 56;
+    else if (ver == 1) nameoff = 20;
+    else nameoff = 12;
+
+    /* the file name is a counted UTF-16 string: uint16 length, then chars */
+    if ((size_t)nameoff + 2 <= (size_t)len) {
+        uint16_t chars = (uint16_t)(d[nameoff] | (d[nameoff + 1] << 8));
+        int off = nameoff + 2;
+        int maxc = (int)((len - off) / 2);
+        if (chars > 0 && chars <= 260 && chars <= maxc) {
+            int i;
+            for (i = 0; i < chars && i < 299; i++) {
+                wname[i] = (wchar_t)(d[off + 2 * i] | (d[off + 2 * i + 1] << 8));
+            }
+            wname[i] = 0;
+            {
+                char full[600];
+                WideCharToMultiByte(CP_UTF8, 0, wname, -1, full, sizeof(full), NULL, NULL);
+                base_name(full, name, sizeof(name));
+                ev.name = name;
+            }
+        }
+    }
+    ct_engine_feed(e, &ev);
+}
+
+static void dec_perfinfo(ct_engine *e, const EVENT_HEADER *h,
+                         const unsigned char *d, uint16_t len)
+{
+    ct_event ev;
+    uint8_t type = ev_type(h);
+    if (type != 68 && type != 50 && type != 67 && type != 69 && type != 66) return;
+    if (len < 16) return;
+    if (type == 66) return;    /* ThreadedDPC runs on a thread: already counted */
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = (type == 68 || type == 69) ? CT_EV_DPC : CT_EV_ISR;
+    ev.ts = (int64_t)h->TimeStamp.QuadPart;
+    ev.start_ts = (int64_t)rd_u64(d, len, 0);
+    ev.addr = rd_u64(d, len, 8);
+    ct_engine_feed(e, &ev);
+}
+
+static int guid_eq(const GUID *a, const GUID *b)
+{
+    return a->Data1 == b->Data1 && a->Data2 == b->Data2 && a->Data3 == b->Data3 &&
+           memcmp(a->Data4, b->Data4, 8) == 0;
+}
+
+static VOID WINAPI on_event(PEVENT_RECORD rec)
+{
+    const EVENT_HEADER *h = &rec->EventHeader;
+    const unsigned char *d = (const unsigned char *)rec->UserData;
+    uint16_t len = (uint16_t)rec->UserDataLength;
+    unsigned cpu = rec->BufferContext.ProcessorNumber;
+    const GUID *g = &h->ProviderId;
+
+    if (!g_engine) return;
+    if (d == NULL) len = 0;
+
+    if (guid_eq(g, &G_THREAD)) {
+        if (ev_type(h) == 36) dec_cswitch(g_engine, h, d, len, cpu);
+        else if (ev_type(h) == 1 || ev_type(h) == 3) dec_thread(g_engine, h, d, len);
+    } else if (guid_eq(g, &G_PROCESS)) {
+        if (ev_type(h) == 1 || ev_type(h) == 3) dec_process(g_engine, h, d, len);
+    } else if (guid_eq(g, &G_IMAGE)) {
+        if (ev_type(h) == 10 || ev_type(h) == 3) dec_image(g_engine, h, d, len);
+    } else if (guid_eq(g, &G_PERFINFO)) {
+        dec_perfinfo(g_engine, h, d, len);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* analyze                                                            */
+/* ------------------------------------------------------------------ */
+
+int ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen)
+{
+    EVENT_TRACE_LOGFILEW lf;
+    TRACEHANDLE th;
+    ct_engine *e;
+    int ncpu;
+    int64_t freq;
+    DWORD rc;
+
+    memset(&lf, 0, sizeof(lf));
+    lf.LoggerName = NULL;
+    lf.LogFileName = (LPWSTR)etl;
+    lf.ProcessTraceMode = PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
+    lf.EventRecordCallback = on_event;
+
+    th = OpenTraceW(&lf);
+    if (th == INVALID_PROCESSTRACE_HANDLE) {
+        win_err(err, errlen, "cannot open the trace file", GetLastError());
+        return -1;
+    }
+
+    ncpu = (int)lf.LogfileHeader.NumberOfProcessors;
+    if (ncpu <= 0) ncpu = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    if (ncpu <= 0) ncpu = 1;
+    freq = (int64_t)lf.LogfileHeader.PerfFreq.QuadPart;
+    if (freq <= 0) freq = 10000000LL;
+
+    e = ct_engine_new(ncpu, freq);
+    if (!e) {
+        CloseTrace(th);
+        set_err(err, errlen, "out of memory");
+        return -1;
+    }
+
+    g_engine = e;
+    rc = ProcessTrace(&th, 1, NULL, NULL);
+    g_engine = NULL;
+    CloseTrace(th);
+
+    if (rc != ERROR_SUCCESS && rc != ERROR_CANCELLED) {
+        ct_engine_free(e);
+        win_err(err, errlen, "cannot read the trace", rc);
+        return -1;
+    }
+
+    ct_engine_finish(e, r);
+    ct_engine_free(e);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* record                                                             */
+/* ------------------------------------------------------------------ */
+
+static BOOL WINAPI on_ctrl(DWORD type)
+{
+    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT) {
+        InterlockedExchange(&g_stop, 1);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static PEVENT_TRACE_PROPERTIES props_alloc(const wchar_t *name, const wchar_t *file,
+                                           size_t *out_size)
+{
+    size_t namelen = (wcslen(name) + 1) * sizeof(wchar_t);
+    size_t filelen = file ? (wcslen(file) + 1) * sizeof(wchar_t) : 0;
+    size_t total = sizeof(EVENT_TRACE_PROPERTIES) + namelen + filelen;
+    PEVENT_TRACE_PROPERTIES p = (PEVENT_TRACE_PROPERTIES)calloc(1, total);
+    if (!p) return NULL;
+    p->Wnode.BufferSize = (ULONG)total;
+    p->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+    p->Wnode.ClientContext = 1;                 /* QPC timestamps */
+    p->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+    p->LogFileNameOffset = file ? (ULONG)(sizeof(EVENT_TRACE_PROPERTIES) + namelen) : 0;
+    memcpy((char *)p + p->LoggerNameOffset, name, namelen);
+    if (file) memcpy((char *)p + p->LogFileNameOffset, file, filelen);
+    *out_size = total;
+    return p;
+}
+
+int ct_record_idle(const wchar_t *etl, int seconds, char *err, size_t errlen)
+{
+    PEVENT_TRACE_PROPERTIES props;
+    size_t size = 0;
+    TRACEHANDLE session = 0;
+    ULONG rc;
+    int waited = 0;
+    DWORD old_mode;
+
+    props = props_alloc(KERNEL_LOGGER_NAMEW, etl, &size);
+    if (!props) { set_err(err, errlen, "out of memory"); return -1; }
+
+    props->LogFileMode = EVENT_TRACE_FILE_MODE_SEQUENTIAL;
+    props->EnableFlags = EVENT_TRACE_FLAG_PROCESS | EVENT_TRACE_FLAG_THREAD |
+                         EVENT_TRACE_FLAG_CSWITCH | EVENT_TRACE_FLAG_IMAGE_LOAD |
+                         EVENT_TRACE_FLAG_DPC | EVENT_TRACE_FLAG_INTERRUPT;
+    props->BufferSize = 64 * 1024;
+    props->MinimumBuffers = 8;
+    props->MaximumBuffers = 64;
+    props->FlushTimer = 1;
+
+    rc = StartTraceW(&session, KERNEL_LOGGER_NAMEW, props);
+    if (rc != ERROR_SUCCESS) {
+        if (rc == ERROR_ALREADY_EXISTS) {
+            set_err(err, errlen,
+                    "another tool is already using the NT Kernel Logger (wpr, xperf or a "
+                    "profiler). Run `wpr -cancel` or close it, then try again.");
+        } else if (rc == ERROR_ACCESS_DENIED) {
+            set_err(err, errlen, "recording needs an elevated (administrator) command prompt");
+        } else {
+            win_err(err, errlen, "cannot start the trace session", rc);
+        }
+        free(props);
+        return -1;
+    }
+
+    printf("recording %d s of idle into %ls\n", seconds, etl);
+    printf("press Ctrl+C to stop early\n");
+    fflush(stdout);
+
+    old_mode = SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), 0);
+    SetConsoleCtrlHandler(on_ctrl, TRUE);
+    while (waited < seconds * 10 && !g_stop) {
+        Sleep(100);
+        waited++;
+    }
+    SetConsoleCtrlHandler(on_ctrl, FALSE);
+    (void)old_mode;
+
+    memset(props, 0, size);
+    props->Wnode.BufferSize = (ULONG)size;
+    props->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+    props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+    rc = ControlTraceW(session, KERNEL_LOGGER_NAMEW, props, EVENT_TRACE_CONTROL_STOP);
+    free(props);
+    if (rc != ERROR_SUCCESS && rc != ERROR_WMI_INSTANCE_NOT_FOUND) {
+        win_err(err, errlen, "cannot stop the trace session", rc);
+        return -1;
+    }
+    printf("saved %ls\n", etl);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* wpr: boot recording                                                 */
+/* ------------------------------------------------------------------ */
+
+int ct_run_wpr(const wchar_t *args, char *err, size_t errlen)
+{
+    wchar_t cmd[2048];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 0;
+    wchar_t sys[MAX_PATH];
+    wchar_t wpr[MAX_PATH];
+
+    GetSystemDirectoryW(sys, MAX_PATH);
+    _snwprintf(wpr, MAX_PATH, L"%ls\\wpr.exe", sys);
+    if (GetFileAttributesW(wpr) == INVALID_FILE_ATTRIBUTES) {
+        set_err(err, errlen, "wpr.exe not found in %ls (it ships with Windows 10)", sys);
+        return -1;
+    }
+    _snwprintf(cmd, 2048, L"\"%ls\" %ls", wpr, args);
+
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        win_err(err, errlen, "cannot run wpr.exe", GetLastError());
+        return -1;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    if (code != 0) {
+        set_err(err, errlen, "wpr.exe failed (exit code %lu)", (unsigned long)code);
+        return -1;
+    }
+    return 0;
+}
+
+static const char *WPRP_TEXT =
+"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+"<WindowsPerformanceRecorder Version=\"1.0\" Author=\"CostTrace\">\n"
+"  <Profiles>\n"
+"    <SystemCollector Id=\"SystemCollector_CostTrace\" Name=\"CostTraceKernel\">\n"
+"      <BufferSize Value=\"1024\" />\n"
+"      <Buffers Value=\"256\" />\n"
+"    </SystemCollector>\n"
+"    <SystemProvider Id=\"SystemProvider_CostTrace\">\n"
+"      <Keywords>\n"
+"        <Keyword Value=\"ProcessThread\" />\n"
+"        <Keyword Value=\"CSwitch\" />\n"
+"        <Keyword Value=\"Loader\" />\n"
+"        <Keyword Value=\"DPC\" />\n"
+"        <Keyword Value=\"Interrupt\" />\n"
+"      </Keywords>\n"
+"    </SystemProvider>\n"
+"    <Profile Id=\"CostTrace.Verbose.File\" Name=\"CostTrace\"\n"
+"             Description=\"CostTrace boot trace: process, thread, context switch, image, DPC and ISR events.\"\n"
+"             LoggingMode=\"File\" DetailLevel=\"Verbose\">\n"
+"      <Collectors>\n"
+"        <SystemCollectorId Value=\"SystemCollector_CostTrace\">\n"
+"          <SystemProviderId Value=\"SystemProvider_CostTrace\" />\n"
+"        </SystemCollectorId>\n"
+"      </Collectors>\n"
+"    </Profile>\n"
+"    <Profile Id=\"CostTrace.Verbose.Memory\" Base=\"CostTrace.Verbose.File\" Name=\"CostTrace\"\n"
+"             LoggingMode=\"Memory\" DetailLevel=\"Verbose\" />\n"
+"  </Profiles>\n"
+"</WindowsPerformanceRecorder>\n";
+
+static int write_wprp(wchar_t *out, size_t cap, char *err, size_t errlen)
+{
+    wchar_t dir[MAX_PATH];
+    DWORD n;
+    FILE *f;
+    n = GetTempPathW(MAX_PATH, dir);
+    if (!n || n >= MAX_PATH) { set_err(err, errlen, "cannot find the temp folder"); return -1; }
+    _snwprintf(out, cap, L"%lscosttrace.wprp", dir);
+    f = _wfopen(out, L"wb");
+    if (!f) { set_err(err, errlen, "cannot write %ls", out); return -1; }
+    fputs(WPRP_TEXT, f);
+    fclose(f);
+    return 0;
+}
+
+int ct_boot_prepare(char *err, size_t errlen)
+{
+    wchar_t wprp[MAX_PATH];
+    wchar_t args[1024];
+    if (write_wprp(wprp, MAX_PATH, err, errlen) != 0) return -1;
+
+    /* validate the profile before arming the next boot with it */
+    _snwprintf(args, 1024, L"-profiledetails \"%ls!CostTrace.Verbose.File\"", wprp);
+    if (ct_run_wpr(args, err, errlen) != 0) {
+        /* fall back to the built-in CPU profile, which also records context switches */
+        _snwprintf(args, 1024, L"-boottrace -addboot CPU -filemode");
+        if (ct_run_wpr(args, err, errlen) != 0) return -1;
+        return 1;   /* 1 = used the built-in profile */
+    }
+    _snwprintf(args, 1024, L"-boottrace -addboot \"%ls!CostTrace.Verbose.File\" -filemode", wprp);
+    if (ct_run_wpr(args, err, errlen) != 0) return -1;
+    return 0;
+}
+
+int ct_boot_stop(const wchar_t *etl, char *err, size_t errlen)
+{
+    wchar_t args[2048];
+    _snwprintf(args, 2048, L"-boottrace -stopboot \"%ls\" \"CostTrace boot trace\"", etl);
+    return ct_run_wpr(args, err, errlen);
+}
