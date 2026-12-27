@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-#define CT_VERSION_STR "0.1.6"
+#define CT_VERSION_STR "0.1.7"
 
 #define CT_MAX_NAME     64
 #define CT_MAX_SERVICES 200
@@ -155,6 +155,43 @@ void ct_report_csv(const ct_result *r, ct_buf *out);
 void ct_diff_text(const ct_result *a, const ct_result *b,
                   const char *label_a, const char *label_b, int topn, ct_buf *out);
 void ct_diff_csv(const ct_result *a, const ct_result *b, ct_buf *out);
+
+/* Stopping a recording.
+ *
+ * This decision lives here, away from Windows, because it can then be run
+ * against a mocked session and proven instead of hoped for. The rule that
+ * matters: the size of the file on disk never stops anything. A sequential
+ * trace file is larger than the events in it, and comparing the file to the cap
+ * ended a 60 s recording and a 10 s recording at the same 4.5 s. Only the
+ * clock, the bytes the session says it flushed, and a stop signal can stop a
+ * recording. */
+typedef struct {
+    int      seconds;        /* the duration that was asked for */
+    unsigned cap_mb;         /* the hard ceiling; ETW enforces it as well */
+    int      have_data;      /* the session reported its counters */
+    unsigned buffer_size;    /* bytes per buffer, from the session */
+    uint64_t data_bytes;     /* buffers written x buffer size */
+    uint64_t file_bytes;     /* the file on disk, for reporting only */
+    uint64_t events_lost, buffers_lost;
+    int      signalled;      /* Ctrl+C or the window closed */
+    int      watchdog;       /* the deadline thread gave up on us */
+} ct_stop_state;
+
+typedef enum {
+    CT_GO = 0,
+    CT_STOP_TIME,        /* the duration was reached */
+    CT_STOP_SIGNAL,      /* Ctrl+C */
+    CT_STOP_CAP,         /* the data hit the cap */
+    CT_STOP_WATCHDOG     /* something hung and the deadline thread stopped it */
+} ct_stop;
+
+/* Copy per-class counts into a result, biggest by bytes first, and set the
+ * total. Portable so the ordering and the total can be tested off Windows. */
+void        ct_classes_set(ct_result *r, const ct_class *in, size_t n);
+
+ct_stop     ct_stop_decide(double elapsed_s, const ct_stop_state *s);
+const char *ct_stop_why(ct_stop d);
+void        ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s);
 
 /* Windows layer (etw.c, services.c). */
 int  ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, size_t errlen);

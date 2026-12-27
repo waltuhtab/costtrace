@@ -951,10 +951,13 @@ void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out
             snprintf(mb, sizeof(mb), "%.2f", (double)r->file_bytes / (1024.0 * 1024.0));
             group_u64(c1, sizeof(c1), r->file_bytes);
             ct_buf_addf(out, "  %-28s %5s %12s %14s %8s\n", "file on disk", "", "", c1, mb);
+            ct_buf_addf(out,
+                "  Bytes are what each event weighs, read from the file; the file also holds\n"
+                "  buffer headers and padding, so the two totals are close but never equal.\n");
             if (r->event_bytes * 2 < r->file_bytes)
                 ct_buf_addf(out,
-                    "  The file is much larger than the events in it: ETW reserved space it\n"
-                    "  did not fill, or part of the file was not read. The events are the data.\n");
+                    "  The file is much larger than the events in it: space was reserved and\n"
+                    "  not filled, or part of the file was not read. The events are the data.\n");
         }
     }
 
@@ -1153,4 +1156,81 @@ void ct_diff_csv(const ct_result *a, const ct_result *b, ct_buf *out)
                     va > 0 ? (vb - va) * 100.0 / va : 0.0);
     }
     free(rows);
+}
+
+/* ------------------------------------------------------------------ */
+/* stopping a recording                                               */
+/* ------------------------------------------------------------------ */
+
+ct_stop ct_stop_decide(double elapsed_s, const ct_stop_state *s)
+{
+    if (s->watchdog) return CT_STOP_WATCHDOG;
+    if (s->signalled) return CT_STOP_SIGNAL;
+    if (s->have_data && s->cap_mb) {
+        unsigned long long cap = (unsigned long long)s->cap_mb * 1024ULL * 1024ULL;
+        if (s->data_bytes >= cap) return CT_STOP_CAP;
+    }
+    /* Deliberately absent: s->file_bytes. See the note in the header. */
+    if (s->seconds > 0 && elapsed_s >= (double)s->seconds) return CT_STOP_TIME;
+    return CT_GO;
+}
+
+const char *ct_stop_why(ct_stop d)
+{
+    switch (d) {
+    case CT_STOP_TIME:     return "the recording ran for the time it was asked for";
+    case CT_STOP_SIGNAL:   return "Ctrl+C was pressed";
+    case CT_STOP_CAP:      return "the data reached the size cap";
+    case CT_STOP_WATCHDOG: return "the deadline thread stopped it, so the normal stop did not run";
+    default:               return "nothing stopped it";
+    }
+}
+
+void ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s)
+{
+    ct_stop d = ct_stop_decide(elapsed_s, s);
+    if (s->have_data) {
+        double mb = (double)s->data_bytes / (1024.0 * 1024.0);
+        unsigned long long nbuf = s->buffer_size ? s->data_bytes / s->buffer_size : 0;
+        ct_buf_addf(out, "  data written: %.1f MB in %llu buffers of %u KB (%.2f MB/s), cap %u MB\n",
+                    mb, nbuf, (unsigned)(s->buffer_size / 1024),
+                    elapsed_s > 0 ? mb / elapsed_s : 0.0, s->cap_mb);
+        ct_buf_addf(out, "  events lost: %llu, buffers lost: %llu\n",
+                    (unsigned long long)s->events_lost, (unsigned long long)s->buffers_lost);
+    } else {
+        ct_buf_addf(out, "  data written: unknown, the session never reported its counters\n");
+    }
+    ct_buf_addf(out, "  file on disk: %.1f MB%s\n", (double)s->file_bytes / (1024.0 * 1024.0),
+                (s->have_data && s->file_bytes > s->data_bytes * 2)
+                    ? "  (larger than the data: space the trace reserved and never filled)"
+                    : "");
+    ct_buf_addf(out, "  stopped because %s\n", ct_stop_why(d));
+    if (d == CT_STOP_TIME)
+        ct_buf_addf(out, "  the whole %d s that was asked for is in the file\n", s->seconds);
+    if (d == CT_STOP_CAP)
+        ct_buf_addf(out, "  short of the %d s asked for; the cap stopped it\n", s->seconds);
+}
+
+void ct_classes_set(ct_result *r, const ct_class *in, size_t n)
+{
+    size_t i, j;
+    ct_class *cl;
+    free(r->classes);
+    r->classes = NULL;
+    r->nclasses = 0;
+    r->event_bytes = 0;
+    if (!in || !n) return;
+    cl = (ct_class *)calloc(n, sizeof(ct_class));
+    if (!cl) return;
+    for (i = 0; i < n; i++) cl[i] = in[i];
+    for (i = 0; i + 1 < n; i++)
+        for (j = i + 1; j < n; j++)
+            if (cl[j].bytes > cl[i].bytes) {
+                ct_class t = cl[i];
+                cl[i] = cl[j];
+                cl[j] = t;
+            }
+    for (i = 0; i < n; i++) r->event_bytes += cl[i].bytes;
+    r->classes = cl;
+    r->nclasses = n;
 }

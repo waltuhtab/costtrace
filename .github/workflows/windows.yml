@@ -1,0 +1,129 @@
+name: windows
+
+# This is the only place the tool runs on Windows. Everything else in the repo is
+# compiled and reasoned about; this job records a real trace on a real Windows
+# machine and fails if the numbers are wrong.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-test-run:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find Visual Studio
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          if (-not $vs) { Write-Host "::error::no Visual Studio installation found"; exit 1 }
+          "VSDIR=$vs" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "Visual Studio: $vs"
+
+      - name: Who am I, and am I elevated
+        shell: pwsh
+        run: |
+          Write-Host "user: $env:USERNAME"
+          $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $p = New-Object Security.Principal.WindowsPrincipal($id)
+          Write-Host "administrator: $($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+
+      - name: Build
+        shell: cmd
+        run: |
+          call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat"
+          build.bat
+
+      - name: Unit tests
+        shell: cmd
+        run: |
+          call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat"
+          build.bat test
+
+      - name: Record ten seconds, then read the file back
+        shell: cmd
+        run: |
+          if not exist traces mkdir traces
+          build\costtrace.exe idle 10 -o traces\idle.etl > traces\log.txt 2>&1
+          echo ---- probe ---- >> traces\log.txt
+          build\costtrace.exe probe traces\idle.etl >> traces\log.txt 2>&1
+          echo ---- show ---- >> traces\log.txt
+          build\costtrace.exe show traces\idle.etl >> traces\log.txt 2>&1
+          echo ---- diff against itself ---- >> traces\log.txt
+          build\costtrace.exe diff traces\idle.etl traces\idle.etl >> traces\log.txt 2>&1
+          type traces\log.txt
+          dir traces
+          exit /b 0
+
+      - name: Check the numbers
+        shell: pwsh
+        run: |
+          $log = Get-Content traces\log.txt -Raw
+          $fail = @()
+
+          if ($log -match 'requires an elevated|needs an elevated|Access is denied|ERROR_ACCESS_DENIED|already running') {
+            $fail += "the kernel logger was not available to this runner; see the log above"
+          }
+
+          if ($log -notmatch 'data written: ([\d.,]+) MB') {
+            $fail += "no 'data written' line: the session counters were not reported"
+          } else {
+            Write-Host "data written: $($matches[1]) MB"
+          }
+
+          if ($log -notmatch 'events lost: ([\d,]+), buffers lost: ([\d,]+)') {
+            $fail += "no 'events lost' line"
+          } else {
+            Write-Host "events lost: $($matches[1]), buffers lost: $($matches[2])"
+            if ([int]($matches[2] -replace ',','') -gt 0) {
+              Write-Host "::warning::buffers were lost, so the buffer pool is the limit"
+            }
+          }
+
+          if ($log -notmatch 'stopped after ([\d.,]+) s') {
+            $fail += "no 'stopped after' line"
+          } else {
+            $secs = [double]($matches[1] -replace ',','')
+            Write-Host "stopped after $secs s of the 10 s asked for"
+            if ($secs -lt 9.5) { $fail += "the session stopped after $secs s, not the 10 s it was asked for" }
+            if ($secs -gt 13)  { $fail += "the session ran $secs s for a 10 s request" }
+          }
+
+          if ($log -notmatch 'Accounted for [\d.,]+ ms of [\d.,]+ ms available \(([\d.,]+)%\)') {
+            $fail += "no accounting line: the trace has no context switches to attribute"
+          } else {
+            $pct = [double]($matches[1] -replace ',','')
+            Write-Host "accounted: $pct%"
+            if ($pct -lt 97 -or $pct -gt 103) { $fail += "accounting is $pct%, outside 97 to 103 percent" }
+          }
+
+          if ($log -notmatch 'What the events weigh') {
+            $fail += "no per-class table"
+          } else {
+            Write-Host "per-class table present"
+          }
+
+          if ($log -notmatch 'CPU time by process') {
+            $fail += "no process table"
+          }
+
+          if ($fail.Count -gt 0) {
+            foreach ($f in $fail) { Write-Host "::error::$f" }
+            exit 1
+          }
+          Write-Host "::notice::recorded, accounted and weighed on a real Windows machine"
+
+      - name: Upload the trace and the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: costtrace-run
+          path: |
+            traces/
+            build/costtrace.exe
+          if-no-files-found: warn

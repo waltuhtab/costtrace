@@ -350,6 +350,7 @@ static int guid_eq(const GUID *a, const GUID *b)
 }
 
 static void probe_record(const EVENT_HEADER *h, uint16_t len);
+static const char *probe_class_name(const GUID *g);
 
 static VOID WINAPI on_event(PEVENT_RECORD rec)
 {
@@ -427,6 +428,25 @@ int ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen)
         win_err(err, errlen, "cannot read the trace", rc);
         return -1;
     }
+
+    /* The per-class counts were collected while the file was read; hand them to
+     * the result so the report can weigh the file. */
+    if (g_probe_n) {
+        size_t i;
+        ct_class *cl = (ct_class *)calloc(g_probe_n, sizeof(ct_class));
+        if (cl) {
+            for (i = 0; i < g_probe_n; i++) {
+                const char *nm = probe_class_name(&g_probe[i].guid);
+                snprintf(cl[i].name, sizeof(cl[i].name), "%s", nm);
+                cl[i].type = g_probe[i].type;
+                cl[i].count = g_probe[i].count;
+                cl[i].bytes = g_probe[i].bytes;
+            }
+            ct_classes_set(r, cl, g_probe_n);
+            free(cl);
+        }
+    }
+    r->file_bytes = ct_file_bytes(etl);
 
     /* The timestamps decide the clock. A trace recorded by another tool can
      * carry a different clock than the frequency in its header, and then every
@@ -509,7 +529,10 @@ static void probe_record(const EVENT_HEADER *h, uint16_t len)
     for (i = 0; i < g_probe_n; i++) {
         if (g_probe[i].type == type && guid_eq(&g_probe[i].guid, &h->ProviderId)) {
             g_probe[i].count++;
-            g_probe[i].bytes += (uint64_t)len + 48;   /* payload plus event header */
+            /* Payload plus the event header. This is what the event weighs, not
+             * what the file costs: the file also carries buffer headers and
+             * padding, so the two totals are close but never equal. */
+            g_probe[i].bytes += (uint64_t)len + sizeof(EVENT_HEADER);
             if (len < g_probe[i].minlen) g_probe[i].minlen = len;
             if (len > g_probe[i].maxlen) g_probe[i].maxlen = len;
             return;
@@ -520,7 +543,7 @@ static void probe_record(const EVENT_HEADER *h, uint16_t len)
     g_probe[g_probe_n].type = type;
     g_probe[g_probe_n].ver = (int)h->EventDescriptor.Version;
     g_probe[g_probe_n].count = 1;
-    g_probe[g_probe_n].bytes = (uint64_t)len + 48;
+    g_probe[g_probe_n].bytes = (uint64_t)len + sizeof(EVENT_HEADER);
     g_probe[g_probe_n].minlen = len;
     g_probe[g_probe_n].maxlen = len;
     g_probe_n++;
@@ -675,7 +698,7 @@ int ct_stop_session(char *err, size_t errlen)
 /* ------------------------------------------------------------------ */
 
 static PEVENT_TRACE_PROPERTIES props_alloc(const wchar_t *name, const wchar_t *file,
-                                           size_t *out_size)
+                                           unsigned max_mb, size_t *out_size)
 {
     size_t namelen = (wcslen(name) + 1) * sizeof(wchar_t);
     size_t filelen = file ? (wcslen(file) + 1) * sizeof(wchar_t) : 0;
@@ -685,6 +708,14 @@ static PEVENT_TRACE_PROPERTIES props_alloc(const wchar_t *name, const wchar_t *f
     p->Wnode.BufferSize = (ULONG)total;
     p->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
     p->Wnode.ClientContext = 1;                 /* QPC timestamps */
+    /* MaximumFileSize is deliberately left at zero. It is documented as required
+     * for circular and preallocate modes, and in sequential mode Windows stops
+     * the session when the file reaches it, so setting it here could end a
+     * recording at once if the file is allocated larger than its data. The cap
+     * is enforced by the session's own byte counter and by the watchdog instead,
+     * and the file header's MaximumFileSize is reported so the next run shows
+     * what Windows made of it. */
+    (void)max_mb;
     p->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
     p->LogFileNameOffset = file ? (ULONG)(sizeof(EVENT_TRACE_PROPERTIES) + namelen) : 0;
     memcpy((char *)p + p->LoggerNameOffset, name, namelen);
@@ -749,24 +780,55 @@ typedef struct {
 
 static int session_query(session_state *st)
 {
-    EVENT_TRACE_PROPERTIES props;
-    memset(&props, 0, sizeof(props));
-    props.Wnode.BufferSize = sizeof(props);
-    props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-    if (ControlTraceW(0, KERNEL_LOGGER_NAMEW, &props, EVENT_TRACE_CONTROL_QUERY) != ERROR_SUCCESS)
-        return -1;
-    st->buffer_size = props.BufferSize;
-    st->min_buffers = props.MinimumBuffers;
-    st->max_buffers = props.MaximumBuffers;
-    st->maximum_file_size = props.MaximumFileSize;
-    st->log_file_mode = props.LogFileMode;
-    st->flush_timer = props.FlushTimer;
-    st->enable_flags = props.EnableFlags;
-    st->buffers_written = props.BuffersWritten;
-    st->events_lost = props.EventsLost;
-    st->log_buffers_lost = props.LogBuffersLost;
-    st->number_of_buffers = props.NumberOfBuffers;
-    return 0;
+    /* QUERY wants room for the logger name after the fixed part. A stack-sized
+     * buffer with no name space fails, which is how the "data written" line went
+     * missing from 0.1.6: the query never answered, and the caller quietly had
+     * no numbers to print. */
+    size_t nlen = (wcslen(KERNEL_LOGGER_NAMEW) + 1) * sizeof(wchar_t);
+    size_t total = sizeof(EVENT_TRACE_PROPERTIES) + nlen;
+    PEVENT_TRACE_PROPERTIES p = (PEVENT_TRACE_PROPERTIES)calloc(1, total);
+    ULONG rc;
+    if (!p) return -1;
+    p->Wnode.BufferSize = (ULONG)total;
+    p->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+    p->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+    rc = ControlTraceW(0, KERNEL_LOGGER_NAMEW, p, EVENT_TRACE_CONTROL_QUERY);
+    if (rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA) { free(p); return -1; }
+    st->buffer_size = p->BufferSize;
+    st->min_buffers = p->MinimumBuffers;
+    st->max_buffers = p->MaximumBuffers;
+    st->maximum_file_size = p->MaximumFileSize;
+    st->log_file_mode = p->LogFileMode;
+    st->flush_timer = p->FlushTimer;
+    st->enable_flags = p->EnableFlags;
+    st->buffers_written = p->BuffersWritten;
+    st->events_lost = p->EventsLost;
+    st->log_buffers_lost = p->LogBuffersLost;
+    st->number_of_buffers = p->NumberOfBuffers;
+    free(p);
+    return st->buffer_size ? 0 : -1;
+}
+
+/* The counters, from the trace file's own header. A written file always has
+ * them, so the report has real numbers even when the session query fails. */
+static int etl_header(const wchar_t *path, session_state *st)
+{
+    EVENT_TRACE_LOGFILEW lf;
+    TRACEHANDLE th;
+    memset(&lf, 0, sizeof(lf));
+    lf.LoggerName = (LPWSTR)KERNEL_LOGGER_NAMEW;
+    lf.LogFileName = (LPWSTR)path;
+    lf.ProcessTraceMode = 0;
+    th = OpenTraceW(&lf);
+    if (th == INVALID_PROCESSTRACE_HANDLE) return -1;
+    st->buffer_size = lf.LogfileHeader.BufferSize;
+    st->buffers_written = lf.LogfileHeader.BuffersWritten;
+    st->events_lost = lf.LogfileHeader.EventsLost;
+    st->log_buffers_lost = lf.LogfileHeader.BuffersLost;
+    st->maximum_file_size = lf.LogfileHeader.MaximumFileSize;
+    st->log_file_mode = lf.LogfileHeader.LogFileMode;
+    CloseTrace(th);
+    return st->buffer_size ? 0 : -1;
 }
 
 /* A second process that outlives this one. If the recorder is killed, its
@@ -778,14 +840,16 @@ int ct_watchdog_main(unsigned parent_pid, int seconds, unsigned max_mb, const wc
 {
     HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, parent_pid);
     DWORD t0 = GetTickCount();
-    unsigned long long cap = (unsigned long long)max_mb * 1024ULL * 1024ULL;
     int limit = seconds + 20;
+    (void)max_mb;
+    (void)etl;
 
     for (;;) {
         if (parent && WaitForSingleObject(parent, 500) == WAIT_OBJECT_0) break;
         if (!parent) Sleep(500);
+        /* Not the file size: a trace file is larger than the events in it, and
+         * this check is what ended both the 0.1.5 and the 0.1.6 run at 4.5 s. */
         if ((int)((GetTickCount() - t0) / 1000u) >= limit) break;
-        if (cap && ct_file_bytes(etl) >= cap) break;
     }
     stop_kernel_session();
     if (parent) CloseHandle(parent);
@@ -824,10 +888,12 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     HANDLE wd;
     int reason;
     double secs;
-    unsigned long long bytes, cap, data = 0;
-    double mb, file_mb;
+    unsigned long long bytes;
+    ct_stop_state fin2;
+    ct_buf b;
     session_state last;
     int have_last = 0;
+    memset(&last, 0, sizeof(last));
 
     if (seconds <= 0) seconds = 60;
     {
@@ -842,9 +908,7 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
                    asked, max_mb, CT_MIN_MAX_MB, CT_MAX_MAX_MB);
         }
     }
-    cap = (unsigned long long)max_mb * 1024ULL * 1024ULL;
-
-    props = props_alloc(KERNEL_LOGGER_NAMEW, etl, &size);
+    props = props_alloc(KERNEL_LOGGER_NAMEW, etl, max_mb, &size);
     if (!props) { set_err(err, errlen, "out of memory"); return -1; }
 
     /* Sequential mode, so the file holds every event and the size is the real
@@ -878,7 +942,7 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
 
     printf("recording %d s of idle into %ls\n", seconds, etl);
     printf("  tracing: process, thread, context switches, image load, DPC, interrupt\n");
-    printf("  stops at %d s, or when the file reaches the %u MB cap, whichever comes first\n",
+    printf("  stops at %d s, or when the data reaches the %u MB cap, whichever comes first\n",
            seconds, max_mb);
     printf("  press Ctrl+C to stop early\n");
     {
@@ -902,19 +966,29 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
 
     for (;;) {
         session_state ss;
-        if (InterlockedCompareExchange(&st.done, 1, 1) == 1) break;
-        if ((int)((GetTickCount() - t0) / 1000u) >= seconds) break;
-        /* The cap counts data the session has actually flushed, not the size of
-         * the file: a file can be larger than the events in it. */
+        ct_stop_state fin;
+        ct_stop d;
+        memset(&fin, 0, sizeof(fin));
+        fin.seconds = seconds;
+        fin.cap_mb = max_mb;
+        fin.file_bytes = ct_file_bytes(etl);
+        fin.signalled = (InterlockedCompareExchange(&st.done, 1, 1) == 1);
+        fin.watchdog = ((int)InterlockedCompareExchange(&st.reason, 0, 0) == 2);
         if (session_query(&ss) == 0 && ss.buffer_size) {
             last = ss;
             have_last = 1;
-            if ((unsigned long long)ss.buffers_written * ss.buffer_size >= cap) {
-                InterlockedExchange(&st.reason, 4);
-                break;
-            }
-        } else if (ct_file_bytes(etl) >= cap) {
-            InterlockedExchange(&st.reason, 4);
+            fin.have_data = 1;
+            fin.buffer_size = ss.buffer_size;
+            fin.data_bytes = (unsigned long long)ss.buffers_written * ss.buffer_size;
+            fin.events_lost = ss.events_lost;
+            fin.buffers_lost = ss.log_buffers_lost;
+        }
+        d = ct_stop_decide((double)(GetTickCount() - t0) / 1000.0, &fin);
+        if (d != CT_GO) {
+            if (d == CT_STOP_CAP) InterlockedExchange(&st.reason, 4);
+            else if (d == CT_STOP_TIME) InterlockedExchange(&st.reason, 0);
+            else if (d == CT_STOP_WATCHDOG) InterlockedExchange(&st.reason, 2);
+            InterlockedExchange(&st.done, 1);
             break;
         }
         Sleep(200);
@@ -948,27 +1022,33 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
 
     secs = (double)(GetTickCount() - t0) / 1000.0;
     bytes = ct_file_bytes(etl);
-    mb = (double)bytes / (1024.0 * 1024.0);
-    file_mb = mb;
-    if (have_last && last.buffer_size)
-        data = (unsigned long long)last.buffers_written * last.buffer_size;
-    printf("stopped after %.1f s: %ls\n", secs, etl);
-    if (data) {
-        printf("  data written: %.1f MB in %lu buffers of %lu KB (%.2f MB/s), cap %u MB\n",
-               (double)data / (1024.0 * 1024.0), (unsigned long)last.buffers_written,
-               (unsigned long)(last.buffer_size / 1024),
-               secs > 0 ? (double)data / (1024.0 * 1024.0) / secs : 0.0, max_mb);
-        if (last.events_lost || last.log_buffers_lost)
-            printf("  events lost: %lu, buffers lost: %lu\n",
-                   (unsigned long)last.events_lost, (unsigned long)last.log_buffers_lost);
+    memset(&fin2, 0, sizeof(fin2));
+    fin2.seconds = seconds;
+    fin2.cap_mb = max_mb;
+    fin2.file_bytes = bytes;
+    fin2.signalled = (reason == 1 || reason == 3);
+    fin2.watchdog = (reason == 2);
+    if (have_last && last.buffer_size) {
+        fin2.have_data = 1;
+        fin2.buffer_size = last.buffer_size;
+        fin2.data_bytes = (unsigned long long)last.buffers_written * last.buffer_size;
+        fin2.events_lost = last.events_lost;
+        fin2.buffers_lost = last.log_buffers_lost;
+    } else {
+        session_state hdr;
+        if (etl_header(etl, &hdr) == 0) {
+            fin2.have_data = 1;
+            fin2.buffer_size = hdr.buffer_size;
+            fin2.data_bytes = (unsigned long long)hdr.buffers_written * hdr.buffer_size;
+            fin2.events_lost = hdr.events_lost;
+            fin2.buffers_lost = hdr.log_buffers_lost;
+        }
     }
-    printf("  file on disk: %.1f MB%s\n", file_mb,
-           (data && bytes > data * 2) ? "  (larger than the data: space ETW reserved and did not fill)" : "");
-    if (reason == 1) printf("  stopped by Ctrl+C\n");
-    if (reason == 3) printf("  stopped because the window was closing\n");
-    if (reason == 4) printf("  stopped at the %u MB cap; the recording is short of %d s\n",
-                            max_mb, seconds);
-    if (reason == 2) printf("  stopped by the watchdog, which means the normal stop did not run\n");
+    printf("stopped after %.1f s: %ls\n", secs, etl);
+    ct_buf_init(&b);
+    ct_stop_lines(&b, secs, &fin2);
+    if (b.p) fputs(b.p, stdout);
+    ct_buf_free(&b);
     fflush(stdout);
     return 0;
 }
