@@ -59,6 +59,21 @@ static const GUID G_PERFINFO = {0xce1dbfb4, 0x137e, 0x4da6,
 static ct_engine *g_engine;
 static volatile LONG g_stop;
 
+/* Probe mode: count what is actually in a trace instead of attributing it, so a
+ * trace that does not parse can be diagnosed from one run. */
+#define CT_PROBE_MAX 64
+typedef struct {
+    GUID     guid;
+    int      type;
+    int      ver;
+    uint64_t count;
+    uint16_t minlen, maxlen;
+} probe_row;
+
+static int       g_probe_mode;
+static probe_row g_probe[CT_PROBE_MAX];
+static size_t    g_probe_n;
+
 /* ------------------------------------------------------------------ */
 /* error text                                                          */
 /* ------------------------------------------------------------------ */
@@ -333,6 +348,8 @@ static int guid_eq(const GUID *a, const GUID *b)
            memcmp(a->Data4, b->Data4, 8) == 0;
 }
 
+static void probe_record(const EVENT_HEADER *h, uint16_t len);
+
 static VOID WINAPI on_event(PEVENT_RECORD rec)
 {
     const EVENT_HEADER *h = &rec->EventHeader;
@@ -341,8 +358,9 @@ static VOID WINAPI on_event(PEVENT_RECORD rec)
     unsigned cpu = rec->BufferContext.ProcessorNumber;
     const GUID *g = &h->ProviderId;
 
-    if (!g_engine) return;
     if (d == NULL) len = 0;
+    if (g_probe_mode) { probe_record(h, len); return; }
+    if (!g_engine) return;
 
     if (guid_eq(g, &G_THREAD)) {
         if (ev_type(h) == 36) dec_cswitch(g_engine, h, d, len, cpu);
@@ -407,6 +425,141 @@ int ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen)
 
     ct_engine_finish(e, r);
     ct_engine_free(e);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* probe                                                              */
+/* ------------------------------------------------------------------ */
+
+static void guid_str(const GUID *g, char *out, size_t cap)
+{
+    snprintf(out, cap, "%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             (unsigned long)g->Data1, g->Data2, g->Data3,
+             g->Data4[0], g->Data4[1], g->Data4[2], g->Data4[3],
+             g->Data4[4], g->Data4[5], g->Data4[6], g->Data4[7]);
+}
+
+static const char *probe_class_name(const GUID *g)
+{
+    if (guid_eq(g, &G_THREAD)) return "Thread";
+    if (guid_eq(g, &G_PROCESS)) return "Process";
+    if (guid_eq(g, &G_IMAGE)) return "Image";
+    if (guid_eq(g, &G_PERFINFO)) return "PerfInfo";
+    return "unknown";
+}
+
+static void probe_record(const EVENT_HEADER *h, uint16_t len)
+{
+    size_t i;
+    int type = ev_type(h);
+    for (i = 0; i < g_probe_n; i++) {
+        if (g_probe[i].type == type && guid_eq(&g_probe[i].guid, &h->ProviderId)) {
+            g_probe[i].count++;
+            if (len < g_probe[i].minlen) g_probe[i].minlen = len;
+            if (len > g_probe[i].maxlen) g_probe[i].maxlen = len;
+            return;
+        }
+    }
+    if (g_probe_n >= CT_PROBE_MAX) return;
+    g_probe[g_probe_n].guid = h->ProviderId;
+    g_probe[g_probe_n].type = type;
+    g_probe[g_probe_n].ver = (int)h->EventDescriptor.Version;
+    g_probe[g_probe_n].count = 1;
+    g_probe[g_probe_n].minlen = len;
+    g_probe[g_probe_n].maxlen = len;
+    g_probe_n++;
+}
+
+static void local_time(LARGE_INTEGER ft, wchar_t *out, size_t cap)
+{
+    FILETIME f;
+    SYSTEMTIME st, lt;
+    f.dwLowDateTime = ft.LowPart;
+    f.dwHighDateTime = (DWORD)ft.HighPart;
+    if (!FileTimeToSystemTime(&f, &st) || !SystemTimeToTzSpecificLocalTime(NULL, &st, &lt)) {
+        wcscpy(out, L"?");
+        return;
+    }
+    _snwprintf(out, cap, L"%04d-%02d-%02d %02d:%02d:%02d", lt.wYear, lt.wMonth, lt.wDay,
+               lt.wHour, lt.wMinute, lt.wSecond);
+}
+
+int ct_probe_etl(const wchar_t *etl, ct_buf *out, char *err, size_t errlen)
+{
+    EVENT_TRACE_LOGFILEW lf;
+    TRACEHANDLE th;
+    DWORD rc;
+    size_t i, j;
+    int have_cswitch = 0;
+    uint64_t cswitch_count = 0;
+    wchar_t start[32], end[32];
+
+    memset(&lf, 0, sizeof(lf));
+    lf.LogFileName = (LPWSTR)etl;
+    lf.ProcessTraceMode = PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
+    lf.EventRecordCallback = on_event;
+
+    g_probe_mode = 1;
+    g_probe_n = 0;
+    th = OpenTraceW(&lf);
+    if (th == INVALID_PROCESSTRACE_HANDLE) {
+        g_probe_mode = 0;
+        win_err(err, errlen, "cannot open the trace file", GetLastError());
+        return -1;
+    }
+    rc = ProcessTrace(&th, 1, NULL, NULL);
+    CloseTrace(th);
+    g_probe_mode = 0;
+    if (rc != ERROR_SUCCESS && rc != ERROR_CANCELLED) {
+        win_err(err, errlen, "cannot read the trace", rc);
+        return -1;
+    }
+
+    local_time(lf.LogfileHeader.StartTime, start, 32);
+    local_time(lf.LogfileHeader.EndTime, end, 32);
+    ct_buf_addf(out, "Trace: %ls\n", etl);
+    ct_buf_addf(out, "CPUs %lu   pointer size %lu   QPC frequency %lld Hz\n",
+                (unsigned long)lf.LogfileHeader.NumberOfProcessors,
+                (unsigned long)lf.LogfileHeader.PointerSize,
+                (long long)lf.LogfileHeader.PerfFreq.QuadPart);
+    ct_buf_addf(out, "From %ls to %ls\n\n", start, end);
+
+    /* biggest first */
+    for (i = 0; i + 1 < g_probe_n; i++) {
+        for (j = i + 1; j < g_probe_n; j++) {
+            if (g_probe[j].count > g_probe[i].count) {
+                probe_row t = g_probe[i];
+                g_probe[i] = g_probe[j];
+                g_probe[j] = t;
+            }
+        }
+    }
+
+    ct_buf_addf(out, "CLASS      TYPE  VER        COUNT  PAYLOAD  PROVIDER GUID\n");
+    for (i = 0; i < g_probe_n; i++) {
+        char g[40];
+        guid_str(&g_probe[i].guid, g, sizeof(g));
+        ct_buf_addf(out, "%-10s %4d  %3d  %12llu  %3u-%-3u  %s\n",
+                    probe_class_name(&g_probe[i].guid), g_probe[i].type, g_probe[i].ver,
+                    (unsigned long long)g_probe[i].count,
+                    g_probe[i].minlen, g_probe[i].maxlen, g);
+        if (guid_eq(&g_probe[i].guid, &G_THREAD) && g_probe[i].type == 36) {
+            have_cswitch = 1;
+            cswitch_count = g_probe[i].count;
+        }
+    }
+
+    ct_buf_addf(out, "\n");
+    if (have_cswitch) {
+        ct_buf_addf(out, "Context switch events: found (%llu). This trace can be attributed.\n",
+                    (unsigned long long)cswitch_count);
+    } else {
+        ct_buf_addf(out,
+            "Context switch events: NOT FOUND.\n"
+            "Nothing can be attributed from this trace. Record with `costtrace idle` or\n"
+            "with the CostTrace boot profile, which turn them on.\n");
+    }
     return 0;
 }
 

@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-#define CT_VERSION_STR "0.1.0"
+#define CT_VERSION_STR "0.1.1"
 
 #define CT_MAX_NAME     64
 #define CT_MAX_SERVICES 200
@@ -117,6 +117,7 @@ void ct_diff_csv(const ct_result *a, const ct_result *b, ct_buf *out);
 /* Windows layer (etw.c, services.c). */
 int  ct_record_idle(const wchar_t *etl, int seconds, char *err, size_t errlen);
 int  ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen);
+int  ct_probe_etl(const wchar_t *etl, ct_buf *out, char *err, size_t errlen);
 void ct_services_annotate(ct_result *r);
 void ct_services_annotate_drivers(ct_result *r);
 int  ct_boot_prepare(char *err, size_t errlen);

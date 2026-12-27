@@ -17,6 +17,9 @@ static const char *USAGE =
 "        Record N seconds (default 60) of this machine, then rank the cost.\n"
 "  costtrace show <file.etl> [--top N] [--csv]\n"
 "        Rank an existing trace.\n"
+"  costtrace probe <file.etl>\n"
+"        Say what is actually inside a trace: which event classes it holds and\n"
+"        whether it has the context switches the ranking needs.\n"
 "  costtrace diff <before.etl> <after.etl> [--top N] [--csv]\n"
 "        Compare two traces: what got cheaper, what got worse.\n"
 "  costtrace boot-prep\n"
@@ -129,6 +132,20 @@ int main(int argc, char **argv)
             if (!out[0]) default_etl(out, 1024, L"idle");
             if (ct_record_idle(out, seconds, err, sizeof(err)) != 0) return fail(err);
             return analyze_and_print(out, topn, csv, "idle");
+        }
+
+        if (!strcmp(cmd, "probe")) {
+            ct_buf buf;
+            char err[512];
+            if (nfiles < 1) { say(USAGE); return 2; }
+            ct_buf_init(&buf);
+            if (ct_probe_etl(files[0], &buf, err, sizeof(err)) != 0) {
+                ct_buf_free(&buf);
+                return fail(err);
+            }
+            if (buf.p) say(buf.p);
+            ct_buf_free(&buf);
+            return 0;
         }
 
         if (!strcmp(cmd, "show")) {

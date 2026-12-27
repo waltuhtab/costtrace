@@ -552,15 +552,20 @@ static void group_u64(char *out, size_t cap, uint64_t v)
 {
     char tmp[32];
     size_t n = 0, i, o = 0;
-    int grp = 0;
-    if (v == 0) { if (cap > 1) { out[0] = '0'; out[1] = 0; } return; }
+    int run;
+    if (cap == 0) return;
+    if (v == 0) { out[0] = '0'; out[1 < cap ? 1 : 0] = 0; return; }
     while (v && n < sizeof(tmp)) { tmp[n++] = (char)('0' + (v % 10)); v /= 10; }
+    run = (int)(n % 3);
+    if (run == 0) run = 3;
     for (i = n; i > 0; i--) {
-        if (grp && grp % 3 == 0 && o + 1 < cap) out[o++] = ',';
         if (o + 1 < cap) out[o++] = tmp[i - 1];
-        grp++;
+        if (--run == 0 && i > 1) {
+            if (o + 1 < cap) out[o++] = ',';
+            run = 3;
+        }
     }
-    if (cap) out[o < cap ? o : cap - 1] = 0;
+    out[o < cap ? o : cap - 1] = 0;
 }
 
 /* milliseconds with one decimal, grouped: 18,204.1 */
@@ -597,19 +602,15 @@ static void fmt_pct(char *out, size_t cap, double num, double den)
 
 static void append_header(const ct_result *r, const char *title, ct_buf *out)
 {
-    char a[64], b[64], c[64], d[64], e[64];
+    char a[64], b[64], c[64], d[64], e[64], f[64];
     double wall = ct_wall_ms(r);
     double avail = wall * (double)r->ncpu;
 
     ct_buf_addf(out, "CostTrace %s  -  %s\n", CT_VERSION_STR, title ? title : "trace");
-    group_u64(a, sizeof(a), r->ev_total);
-    group_u64(b, sizeof(b), r->ev_cswitch);
-    group_u64(c, sizeof(c), r->ev_proc);
-    group_u64(d, sizeof(d), r->ev_thread);
-    group_u64(e, sizeof(e), r->ev_image);
-    fmt_ms(a + 0, sizeof(a), wall);          /* reuse buffers */
-    ct_buf_addf(out, "Wall %.2f s    CPUs %d    CPU available %.1f ms\n",
-                wall / 1000.0, r->ncpu, avail);
+    fmt_ms(f, sizeof(f), avail);
+    ct_buf_addf(out, "Wall %.2f s    CPUs %d    CPU available %s ms\n",
+                wall / 1000.0, r->ncpu, f);
+
     group_u64(a, sizeof(a), r->ev_total);
     group_u64(b, sizeof(b), r->ev_cswitch);
     group_u64(c, sizeof(c), r->ev_proc);
@@ -636,7 +637,8 @@ static void append_check(const ct_result *r, ct_buf *out)
         ct_buf_addf(out,
             "NO CONTEXT SWITCH EVENTS IN THIS TRACE.\n"
             "Nothing can be attributed. Record the trace with CostTrace itself\n"
-            "(costtrace idle <seconds>) or with the CostTrace boot profile.\n");
+            "(costtrace idle <seconds>) or with the CostTrace boot profile.\n"
+            "Run `costtrace probe <file.etl>` to see what the trace does contain.\n");
         return;
     }
     if (ratio >= 0.97 && ratio <= 1.03) {
@@ -855,10 +857,12 @@ void ct_diff_text(const ct_result *a, const ct_result *b,
     mb = ct_ms(b->total_cpu - b->idle_cpu, b->freq);
 
     ct_buf_addf(out, "CostTrace %s  -  before / after\n", CT_VERSION_STR);
-    ct_buf_addf(out, "Before: %s\n        wall %.2f s, %d CPUs, busy %.1f ms\n",
-                label_a ? label_a : "a", ct_wall_ms(a) / 1000.0, a->ncpu, ma);
-    ct_buf_addf(out, "After:  %s\n        wall %.2f s, %d CPUs, busy %.1f ms\n",
-                label_b ? label_b : "b", ct_wall_ms(b) / 1000.0, b->ncpu, mb);
+    fmt_ms(x, sizeof(x), ma);
+    ct_buf_addf(out, "Before: %s\n        wall %.2f s, %d CPUs, busy %s ms\n",
+                label_a ? label_a : "a", ct_wall_ms(a) / 1000.0, a->ncpu, x);
+    fmt_ms(x, sizeof(x), mb);
+    ct_buf_addf(out, "After:  %s\n        wall %.2f s, %d CPUs, busy %s ms\n",
+                label_b ? label_b : "b", ct_wall_ms(b) / 1000.0, b->ncpu, x);
     fmt_ms(x, sizeof(x), mb - ma);
     snprintf(w, sizeof(w), "%+.1f%%", ma > 0 ? (mb - ma) * 100.0 / ma : 0.0);
     ct_buf_addf(out, "Change in busy CPU: %s ms  (%s)\n\n", x, w);

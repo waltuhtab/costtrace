@@ -47,6 +47,7 @@ So the ranked-table idea is not new, and this tool does not pretend otherwise. W
 ```
 costtrace idle [seconds] [-o file.etl] [--top N] [--csv]
 costtrace show <file.etl> [--top N] [--csv]
+costtrace probe <file.etl>
 costtrace diff <before.etl> <after.etl> [--top N] [--csv]
 costtrace boot-prep
 costtrace boot-stop <file.etl> [--top N] [--csv]
@@ -71,6 +72,14 @@ Recording needs an administrator prompt. Reading a trace does not.
 - **SWITCHES** - context switches into that process. A high number with low CPU means a lot of short wake-ups.
 - **SERVICES** - the services hosted in that process, from the local service database. Several services in one `svchost.exe` cannot be told apart from a trace, so they are listed together and marked `(+N in this process)`.
 - **DPC/ISR by driver** - time the kernel spent in driver code on behalf of interrupts. It is already inside the process rows above (whoever was running when the interrupt arrived), so it is a breakdown, not an addition.
+
+## If a trace does not parse
+
+`costtrace probe <file.etl>` says what a trace actually contains: the event
+classes inside it, how many of each, their payload sizes, and whether it has
+the context switch events the ranking needs. It is the first thing to run on a
+trace that produces an empty or wrong table, because it answers "is this the
+wrong trace" and "is the decoder looking for the wrong thing" in one line.
 
 ## Requirements
 
