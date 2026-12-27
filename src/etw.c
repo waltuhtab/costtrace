@@ -429,24 +429,6 @@ int ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen)
         return -1;
     }
 
-    /* The per-class counts were collected while the file was read; hand them to
-     * the result so the report can weigh the file. */
-    if (g_probe_n) {
-        size_t i;
-        ct_class *cl = (ct_class *)calloc(g_probe_n, sizeof(ct_class));
-        if (cl) {
-            for (i = 0; i < g_probe_n; i++) {
-                const char *nm = probe_class_name(&g_probe[i].guid);
-                snprintf(cl[i].name, sizeof(cl[i].name), "%s", nm);
-                cl[i].type = g_probe[i].type;
-                cl[i].count = g_probe[i].count;
-                cl[i].bytes = g_probe[i].bytes;
-            }
-            ct_classes_set(r, cl, g_probe_n);
-            free(cl);
-        }
-    }
-    r->file_bytes = ct_file_bytes(etl);
 
     /* The timestamps decide the clock. A trace recorded by another tool can
      * carry a different clock than the frequency in its header, and then every
@@ -470,6 +452,26 @@ int ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen)
         r->covered_sec = ct_wall_ms(r) / 1000.0;
     }
     ct_engine_free(e);
+
+    /* The per-class counts, handed over last: ct_engine_finish() zeroes the
+     * whole result before filling it, so anything set before it is wiped. This
+     * is why 0.1.7's first build printed no class table on Windows. */
+    if (g_probe_n) {
+        size_t i;
+        ct_class *cl = (ct_class *)calloc(g_probe_n, sizeof(ct_class));
+        if (cl) {
+            for (i = 0; i < g_probe_n; i++) {
+                const char *nm = probe_class_name(&g_probe[i].guid);
+                snprintf(cl[i].name, sizeof(cl[i].name), "%s", nm);
+                cl[i].type = g_probe[i].type;
+                cl[i].count = g_probe[i].count;
+                cl[i].bytes = g_probe[i].bytes;
+            }
+            ct_classes_set(r, cl, g_probe_n);
+            free(cl);
+        }
+    }
+    r->file_bytes = ct_file_bytes(etl);
     return 0;
 }
 
@@ -529,10 +531,9 @@ static void probe_record(const EVENT_HEADER *h, uint16_t len)
     for (i = 0; i < g_probe_n; i++) {
         if (g_probe[i].type == type && guid_eq(&g_probe[i].guid, &h->ProviderId)) {
             g_probe[i].count++;
-            /* Payload plus the event header. This is what the event weighs, not
-             * what the file costs: the file also carries buffer headers and
-             * padding, so the two totals are close but never equal. */
-            g_probe[i].bytes += (uint64_t)len + sizeof(EVENT_HEADER);
+            /* The record's own size field: the whole record as it sits in the
+             * file, padding included. Not an estimate. */
+            g_probe[i].bytes += (uint64_t)(h->Size ? h->Size : len + sizeof(EVENT_HEADER));
             if (len < g_probe[i].minlen) g_probe[i].minlen = len;
             if (len > g_probe[i].maxlen) g_probe[i].maxlen = len;
             return;
@@ -543,7 +544,7 @@ static void probe_record(const EVENT_HEADER *h, uint16_t len)
     g_probe[g_probe_n].type = type;
     g_probe[g_probe_n].ver = (int)h->EventDescriptor.Version;
     g_probe[g_probe_n].count = 1;
-    g_probe[g_probe_n].bytes = (uint64_t)len + sizeof(EVENT_HEADER);
+    g_probe[g_probe_n].bytes = (uint64_t)(h->Size ? h->Size : len + sizeof(EVENT_HEADER));
     g_probe[g_probe_n].minlen = len;
     g_probe[g_probe_n].maxlen = len;
     g_probe_n++;
@@ -708,14 +709,11 @@ static PEVENT_TRACE_PROPERTIES props_alloc(const wchar_t *name, const wchar_t *f
     p->Wnode.BufferSize = (ULONG)total;
     p->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
     p->Wnode.ClientContext = 1;                 /* QPC timestamps */
-    /* MaximumFileSize is deliberately left at zero. It is documented as required
-     * for circular and preallocate modes, and in sequential mode Windows stops
-     * the session when the file reaches it, so setting it here could end a
-     * recording at once if the file is allocated larger than its data. The cap
-     * is enforced by the session's own byte counter and by the watchdog instead,
-     * and the file header's MaximumFileSize is reported so the next run shows
-     * what Windows made of it. */
-    (void)max_mb;
+    /* The ceiling belongs to Windows: in sequential mode the session stops when
+     * the file reaches MaximumFileSize, and that holds even if this process dies.
+     * Left at zero, Windows picked 368 MB for a 10 s recording of 4 MB of events,
+     * so the file was always going to be larger than the cap the user asked for. */
+    p->MaximumFileSize = max_mb;
     p->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
     p->LogFileNameOffset = file ? (ULONG)(sizeof(EVENT_TRACE_PROPERTIES) + namelen) : 0;
     memcpy((char *)p + p->LoggerNameOffset, name, namelen);
@@ -948,10 +946,19 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     {
         session_state ss;
         if (session_query(&ss) == 0) {
-            printf("  session: flags 0x%lx, %lu KB buffers, %lu min / %lu max, mode 0x%lx, flush %lu s\n",
-                   (unsigned long)ss.enable_flags, (unsigned long)(ss.buffer_size / 1024),
-                   (unsigned long)ss.min_buffers, (unsigned long)ss.max_buffers,
-                   (unsigned long)ss.log_file_mode, (unsigned long)ss.flush_timer);
+            if (ss.buffer_size)
+                printf("  session: flags 0x%lx, %lu KB buffers, %lu min / %lu max, mode 0x%lx, "
+                       "flush %lu s, file limit %lu MB\n",
+                       (unsigned long)ss.enable_flags, (unsigned long)(ss.buffer_size / 1024),
+                       (unsigned long)ss.min_buffers, (unsigned long)ss.max_buffers,
+                       (unsigned long)ss.log_file_mode, (unsigned long)ss.flush_timer,
+                       (unsigned long)ss.maximum_file_size);
+            else
+                printf("  session: flags 0x%lx, %lu min / %lu max buffers, mode 0x%lx, "
+                       "flush %lu s, file limit %lu MB\n",
+                       (unsigned long)ss.enable_flags, (unsigned long)ss.min_buffers,
+                       (unsigned long)ss.max_buffers, (unsigned long)ss.log_file_mode,
+                       (unsigned long)ss.flush_timer, (unsigned long)ss.maximum_file_size);
         }
     }
     fflush(stdout);
@@ -974,14 +981,17 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
         fin.file_bytes = ct_file_bytes(etl);
         fin.signalled = (InterlockedCompareExchange(&st.done, 1, 1) == 1);
         fin.watchdog = ((int)InterlockedCompareExchange(&st.reason, 0, 0) == 2);
-        if (session_query(&ss) == 0 && ss.buffer_size) {
+        if (session_query(&ss) == 0) {
             last = ss;
             have_last = 1;
-            fin.have_data = 1;
-            fin.buffer_size = ss.buffer_size;
-            fin.data_bytes = (unsigned long long)ss.buffers_written * ss.buffer_size;
+            fin.buffers_written = ss.buffers_written;
             fin.events_lost = ss.events_lost;
             fin.buffers_lost = ss.log_buffers_lost;
+            if (ss.buffer_size >= 4096) {
+                fin.have_data = 1;
+                fin.buffer_size = ss.buffer_size;
+                fin.data_bytes = (unsigned long long)ss.buffers_written * ss.buffer_size;
+            }
         }
         d = ct_stop_decide((double)(GetTickCount() - t0) / 1000.0, &fin);
         if (d != CT_GO) {
@@ -1028,20 +1038,19 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     fin2.file_bytes = bytes;
     fin2.signalled = (reason == 1 || reason == 3);
     fin2.watchdog = (reason == 2);
-    if (have_last && last.buffer_size) {
-        fin2.have_data = 1;
-        fin2.buffer_size = last.buffer_size;
-        fin2.data_bytes = (unsigned long long)last.buffers_written * last.buffer_size;
-        fin2.events_lost = last.events_lost;
-        fin2.buffers_lost = last.log_buffers_lost;
-    } else {
+    {
         session_state hdr;
-        if (etl_header(etl, &hdr) == 0) {
-            fin2.have_data = 1;
-            fin2.buffer_size = hdr.buffer_size;
-            fin2.data_bytes = (unsigned long long)hdr.buffers_written * hdr.buffer_size;
-            fin2.events_lost = hdr.events_lost;
-            fin2.buffers_lost = hdr.log_buffers_lost;
+        int got = have_last ? 1 : (etl_header(etl, &hdr) == 0);
+        const session_state *s = have_last ? &last : &hdr;
+        if (got) {
+            fin2.buffers_written = s->buffers_written;
+            fin2.events_lost = s->events_lost;
+            fin2.buffers_lost = s->log_buffers_lost;
+            if (s->buffer_size >= 4096) {
+                fin2.have_data = 1;
+                fin2.buffer_size = s->buffer_size;
+                fin2.data_bytes = (unsigned long long)s->buffers_written * s->buffer_size;
+            }
         }
     }
     printf("stopped after %.1f s: %ls\n", secs, etl);

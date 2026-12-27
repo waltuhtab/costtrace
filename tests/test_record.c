@@ -168,6 +168,27 @@ int main(void)
     check_stop("data reaches the 256 MB cap in about 2.6 s", 10, 256, 100.0, 320.0, 1,
                0, 0, CT_STOP_CAP, 2.6);
 
+    /* What Windows actually reports for the kernel logger: a buffer count but no
+     * buffer size, so no byte figure. The clock must still decide, and the line
+     * must say the number is unavailable instead of printing zero. */
+    {
+        ct_stop_state s;
+        ct_buf b;
+        memset(&s, 0, sizeof(s));
+        s.seconds = 10; s.cap_mb = 256;
+        s.buffers_written = 19;
+        s.file_bytes = (uint64_t)(368.0 * MB);
+        CHECK(ct_stop_decide(10.6, &s) == CT_STOP_TIME, "the clock decides when the byte count is unknown");
+        CHECK(ct_stop_decide(4.5, &s) == CT_GO, "4.5 s of a 10 s recording must not stop");
+        printf("== the real Windows session: 19 buffers, no buffer size reported\n");
+        printf("stopped after 10.6 s: traces\\idle.etl\n");
+        ct_buf_init(&b);
+        ct_stop_lines(&b, 10.6, &s);
+        if (b.p) fputs(b.p, stdout);
+        ct_buf_free(&b);
+        printf("\n");
+    }
+
     /* Ctrl+C. */
     check_stop("Ctrl+C at 3 s of a 60 s recording", 60, 256, 0.4, 320.0, 1,
                3.0, 0, CT_STOP_SIGNAL, 3.0);

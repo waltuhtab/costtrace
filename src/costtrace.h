@@ -168,8 +168,9 @@ void ct_diff_csv(const ct_result *a, const ct_result *b, ct_buf *out);
 typedef struct {
     int      seconds;        /* the duration that was asked for */
     unsigned cap_mb;         /* the hard ceiling; ETW enforces it as well */
-    int      have_data;      /* the session reported its counters */
+    int      have_data;      /* the session reported a usable buffer size */
     unsigned buffer_size;    /* bytes per buffer, from the session */
+    uint64_t buffers_written;
     uint64_t data_bytes;     /* buffers written x buffer size */
     uint64_t file_bytes;     /* the file on disk, for reporting only */
     uint64_t events_lost, buffers_lost;

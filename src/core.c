@@ -1166,7 +1166,7 @@ ct_stop ct_stop_decide(double elapsed_s, const ct_stop_state *s)
 {
     if (s->watchdog) return CT_STOP_WATCHDOG;
     if (s->signalled) return CT_STOP_SIGNAL;
-    if (s->have_data && s->cap_mb) {
+    if (s->have_data && s->buffer_size >= 4096 && s->cap_mb) {
         unsigned long long cap = (unsigned long long)s->cap_mb * 1024ULL * 1024ULL;
         if (s->data_bytes >= cap) return CT_STOP_CAP;
     }
@@ -1198,11 +1198,18 @@ void ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s)
         ct_buf_addf(out, "  events lost: %llu, buffers lost: %llu\n",
                     (unsigned long long)s->events_lost, (unsigned long long)s->buffers_lost);
     } else {
-        ct_buf_addf(out, "  data written: unknown, the session never reported its counters\n");
+        /* Windows does not report the buffer size of the kernel logger, so the
+         * byte count cannot be derived here. The counters still come through,
+         * and the report weighs the events themselves, which is the real number. */
+        ct_buf_addf(out, "  buffers written: %llu, events lost: %llu, buffers lost: %llu\n",
+                    (unsigned long long)s->buffers_written,
+                    (unsigned long long)s->events_lost, (unsigned long long)s->buffers_lost);
+        ct_buf_addf(out, "  data written: not reported by Windows for the kernel logger;\n"
+                         "  the report below weighs the events themselves\n");
     }
     ct_buf_addf(out, "  file on disk: %.1f MB%s\n", (double)s->file_bytes / (1024.0 * 1024.0),
-                (s->have_data && s->file_bytes > s->data_bytes * 2)
-                    ? "  (larger than the data: space the trace reserved and never filled)"
+                (!s->have_data || s->file_bytes > s->data_bytes * 2)
+                    ? "  (space the trace reserved, not the size of the data)"
                     : "");
     ct_buf_addf(out, "  stopped because %s\n", ct_stop_why(d));
     if (d == CT_STOP_TIME)
