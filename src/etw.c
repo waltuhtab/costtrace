@@ -67,10 +67,11 @@ typedef struct {
     int      type;
     int      ver;
     uint64_t count;
+    uint64_t bytes;
     uint16_t minlen, maxlen;
 } probe_row;
 
-static int       g_probe_mode;
+static int       g_probe_mode;   /* 0 off, 1 probe only, 2 count alongside analysis */
 static probe_row g_probe[CT_PROBE_MAX];
 static size_t    g_probe_n;
 
@@ -359,7 +360,8 @@ static VOID WINAPI on_event(PEVENT_RECORD rec)
     const GUID *g = &h->ProviderId;
 
     if (d == NULL) len = 0;
-    if (g_probe_mode) { probe_record(h, len); return; }
+    if (g_probe_mode == 1) { probe_record(h, len); return; }
+    if (g_probe_mode == 2) probe_record(h, len);
     if (!g_engine) return;
 
     if (guid_eq(g, &G_THREAD)) {
@@ -413,7 +415,10 @@ int ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen)
     }
 
     g_engine = e;
+    g_probe_mode = 2;
+    g_probe_n = 0;
     rc = ProcessTrace(&th, 1, NULL, NULL);
+    g_probe_mode = 0;
     g_engine = NULL;
     CloseTrace(th);
 
@@ -460,13 +465,41 @@ static void guid_str(const GUID *g, char *out, size_t cap)
              g->Data4[4], g->Data4[5], g->Data4[6], g->Data4[7]);
 }
 
+static const GUID G_MEMORY = {0x3d6fa8d3, 0xfe05, 0x11d0,
+                              {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
+static const GUID G_DISKIO = {0x3d6fa8d4, 0xfe05, 0x11d0,
+                              {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
+static const GUID G_REGISTRY = {0xae53722e, 0xc863, 0x11d2,
+                                {0x86, 0x59, 0x00, 0xc0, 0x4f, 0xa3, 0x21, 0xa1}};
+static const GUID G_FILEIO = {0x90cbdc39, 0x4a3e, 0x11d1,
+                              {0x84, 0xf4, 0x00, 0x00, 0xf8, 0x04, 0x64, 0xe3}};
+static const GUID G_TCPIP = {0x9a280ac0, 0xc8e0, 0x11d1,
+                             {0x84, 0xe2, 0x00, 0xc0, 0x4f, 0xb9, 0x98, 0xa2}};
+static const GUID G_UDPIP = {0xbf3a50c5, 0xa9c9, 0x4988,
+                             {0xa0, 0x05, 0x2d, 0xf0, 0xb7, 0xc8, 0x0f, 0x80}};
+static const GUID G_SPLITIO = {0xd837ca92, 0x12b9, 0x44a5,
+                               {0xad, 0x6a, 0x3a, 0x65, 0xb3, 0x57, 0x8a, 0xa8}};
+static const GUID G_SYSCONFIG = {0x01853a65, 0x418f, 0x4f36,
+                                 {0xae, 0xfc, 0xdc, 0x0f, 0x1d, 0x2f, 0xd2, 0x35}};
+static const GUID G_EVENTTRACE = {0x68fdd900, 0x4a3e, 0x11d1,
+                                  {0x84, 0xf4, 0x00, 0x00, 0xf8, 0x04, 0x64, 0xe3}};
+
 static const char *probe_class_name(const GUID *g)
 {
     if (guid_eq(g, &G_THREAD)) return "Thread";
     if (guid_eq(g, &G_PROCESS)) return "Process";
     if (guid_eq(g, &G_IMAGE)) return "Image";
     if (guid_eq(g, &G_PERFINFO)) return "PerfInfo";
-    return "unknown";
+    if (guid_eq(g, &G_MEMORY)) return "Memory (page faults)";
+    if (guid_eq(g, &G_DISKIO)) return "DiskIO";
+    if (guid_eq(g, &G_REGISTRY)) return "Registry";
+    if (guid_eq(g, &G_FILEIO)) return "FileIO";
+    if (guid_eq(g, &G_TCPIP)) return "TCPIP";
+    if (guid_eq(g, &G_UDPIP)) return "UDPIP";
+    if (guid_eq(g, &G_SPLITIO)) return "SplitIO";
+    if (guid_eq(g, &G_SYSCONFIG)) return "SystemConfig";
+    if (guid_eq(g, &G_EVENTTRACE)) return "EventTrace";
+    return "other";
 }
 
 static void probe_record(const EVENT_HEADER *h, uint16_t len)
@@ -476,6 +509,7 @@ static void probe_record(const EVENT_HEADER *h, uint16_t len)
     for (i = 0; i < g_probe_n; i++) {
         if (g_probe[i].type == type && guid_eq(&g_probe[i].guid, &h->ProviderId)) {
             g_probe[i].count++;
+            g_probe[i].bytes += (uint64_t)len + 48;   /* payload plus event header */
             if (len < g_probe[i].minlen) g_probe[i].minlen = len;
             if (len > g_probe[i].maxlen) g_probe[i].maxlen = len;
             return;
@@ -486,6 +520,7 @@ static void probe_record(const EVENT_HEADER *h, uint16_t len)
     g_probe[g_probe_n].type = type;
     g_probe[g_probe_n].ver = (int)h->EventDescriptor.Version;
     g_probe[g_probe_n].count = 1;
+    g_probe[g_probe_n].bytes = (uint64_t)len + 48;
     g_probe[g_probe_n].minlen = len;
     g_probe[g_probe_n].maxlen = len;
     g_probe_n++;
@@ -706,6 +741,34 @@ static BOOL WINAPI on_ctrl(DWORD type)
     return TRUE;
 }
 
+typedef struct {
+    ULONG buffer_size, min_buffers, max_buffers, maximum_file_size;
+    ULONG log_file_mode, flush_timer, enable_flags;
+    ULONG buffers_written, events_lost, log_buffers_lost, number_of_buffers;
+} session_state;
+
+static int session_query(session_state *st)
+{
+    EVENT_TRACE_PROPERTIES props;
+    memset(&props, 0, sizeof(props));
+    props.Wnode.BufferSize = sizeof(props);
+    props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+    if (ControlTraceW(0, KERNEL_LOGGER_NAMEW, &props, EVENT_TRACE_CONTROL_QUERY) != ERROR_SUCCESS)
+        return -1;
+    st->buffer_size = props.BufferSize;
+    st->min_buffers = props.MinimumBuffers;
+    st->max_buffers = props.MaximumBuffers;
+    st->maximum_file_size = props.MaximumFileSize;
+    st->log_file_mode = props.LogFileMode;
+    st->flush_timer = props.FlushTimer;
+    st->enable_flags = props.EnableFlags;
+    st->buffers_written = props.BuffersWritten;
+    st->events_lost = props.EventsLost;
+    st->log_buffers_lost = props.LogBuffersLost;
+    st->number_of_buffers = props.NumberOfBuffers;
+    return 0;
+}
+
 /* A second process that outlives this one. If the recorder is killed, its
  * window closed, or its thread wedged, this still stops the session, which is
  * what turned one interrupted run into a 4 GB file. */
@@ -761,8 +824,10 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     HANDLE wd;
     int reason;
     double secs;
-    unsigned long long bytes, cap;
-    double mb;
+    unsigned long long bytes, cap, data = 0;
+    double mb, file_mb;
+    session_state last;
+    int have_last = 0;
 
     if (seconds <= 0) seconds = 60;
     {
@@ -816,6 +881,15 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     printf("  stops at %d s, or when the file reaches the %u MB cap, whichever comes first\n",
            seconds, max_mb);
     printf("  press Ctrl+C to stop early\n");
+    {
+        session_state ss;
+        if (session_query(&ss) == 0) {
+            printf("  session: flags 0x%lx, %lu KB buffers, %lu min / %lu max, mode 0x%lx, flush %lu s\n",
+                   (unsigned long)ss.enable_flags, (unsigned long)(ss.buffer_size / 1024),
+                   (unsigned long)ss.min_buffers, (unsigned long)ss.max_buffers,
+                   (unsigned long)ss.log_file_mode, (unsigned long)ss.flush_timer);
+        }
+    }
     fflush(stdout);
 
     memset(&st, 0, sizeof(st));
@@ -827,9 +901,19 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     SetConsoleCtrlHandler(on_ctrl, TRUE);
 
     for (;;) {
+        session_state ss;
         if (InterlockedCompareExchange(&st.done, 1, 1) == 1) break;
         if ((int)((GetTickCount() - t0) / 1000u) >= seconds) break;
-        if (ct_file_bytes(etl) >= cap) {
+        /* The cap counts data the session has actually flushed, not the size of
+         * the file: a file can be larger than the events in it. */
+        if (session_query(&ss) == 0 && ss.buffer_size) {
+            last = ss;
+            have_last = 1;
+            if ((unsigned long long)ss.buffers_written * ss.buffer_size >= cap) {
+                InterlockedExchange(&st.reason, 4);
+                break;
+            }
+        } else if (ct_file_bytes(etl) >= cap) {
             InterlockedExchange(&st.reason, 4);
             break;
         }
@@ -865,9 +949,21 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     secs = (double)(GetTickCount() - t0) / 1000.0;
     bytes = ct_file_bytes(etl);
     mb = (double)bytes / (1024.0 * 1024.0);
+    file_mb = mb;
+    if (have_last && last.buffer_size)
+        data = (unsigned long long)last.buffers_written * last.buffer_size;
     printf("stopped after %.1f s: %ls\n", secs, etl);
-    printf("  data written: %.1f MB of events (%.2f MB/s), against a cap of %u MB\n",
-           mb, secs > 0 ? mb / secs : 0.0, max_mb);
+    if (data) {
+        printf("  data written: %.1f MB in %lu buffers of %lu KB (%.2f MB/s), cap %u MB\n",
+               (double)data / (1024.0 * 1024.0), (unsigned long)last.buffers_written,
+               (unsigned long)(last.buffer_size / 1024),
+               secs > 0 ? (double)data / (1024.0 * 1024.0) / secs : 0.0, max_mb);
+        if (last.events_lost || last.log_buffers_lost)
+            printf("  events lost: %lu, buffers lost: %lu\n",
+                   (unsigned long)last.events_lost, (unsigned long)last.log_buffers_lost);
+    }
+    printf("  file on disk: %.1f MB%s\n", file_mb,
+           (data && bytes > data * 2) ? "  (larger than the data: space ETW reserved and did not fill)" : "");
     if (reason == 1) printf("  stopped by Ctrl+C\n");
     if (reason == 3) printf("  stopped because the window was closing\n");
     if (reason == 4) printf("  stopped at the %u MB cap; the recording is short of %d s\n",

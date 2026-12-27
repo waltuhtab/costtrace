@@ -110,8 +110,12 @@ with no size limit, so a killed recording kept growing until the disk filled.
 - The boot trace is recorded into a fixed memory buffer rather than a file, so a
   boot trace nobody stops stops recording when the buffer fills instead of
   growing on disk.
-- Recording prints the cap and the data written as separate numbers, so a
-  preallocated file size can never be mistaken for the amount of data.
+- Recording prints the cap, the bytes the session actually flushed (from the
+  session's own counter), the events lost, and the file on disk, as separate
+  numbers, so a reserved file size can never be mistaken for data again.
+- Every report ends with a "what the events weigh" table: every event class in
+  the file with its count and its bytes, next to the file size. That is how to
+  find which class is expensive without guessing.
 - Reading a trace refuses anything over 2 GB unless `--force` is passed, and
   refuses a trace whose events cover less than half of the session they came
   from: a table from the remainder would be wrong in a way nobody could see.
@@ -145,7 +149,7 @@ The output is `build\costtrace.exe`, statically linked, around 200 KB.
 
 ## Status
 
-Version 0.1.5. Honest about what is and is not proven:
+Version 0.1.6. Honest about what is and is not proven:
 
 - The attribution engine (`src/core.c`) is covered by `tests/test_core.c`, which builds a synthetic timeline with a known answer and checks it. Run it with `build.bat test`.
 - The Windows layer has run on a real machine, several times. The accounting line read 99.9% on one run (259,834 ms of 259,995 ms available on 4 CPUs over 65 s), which is the check that makes the table trustworthy.

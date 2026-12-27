@@ -633,10 +633,12 @@ void ct_result_free(ct_result *r)
     free(r->procs);
     free(r->mods);
     free(r->addrs);
+    free(r->classes);
     r->procs = NULL;
     r->mods = NULL;
     r->addrs = NULL;
-    r->nprocs = r->nmods = r->naddrs = 0;
+    r->classes = NULL;
+    r->nprocs = r->nmods = r->naddrs = r->nclasses = 0;
 }
 
 static ct_module *mod_merge(ct_result *r, const char *name)
@@ -922,6 +924,39 @@ void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out
     ct_buf_addf(out, "     %-26s %6s %12s %8s %8s\n", "BUSY (all processes)", "", p3, "", "");
 
     append_check(r, out);
+
+    /* What the events weigh. This is the answer to "what is the file made of":
+     * the payload bytes actually decoded, class by class, next to the file size. */
+    if (r->nclasses) {
+        size_t k;
+        char b[48], c1[48], mb[32];
+        uint64_t total_count = 0;
+        ct_buf_addf(out, "\nWhat the events weigh\n");
+        ct_buf_addf(out, "  %-28s %5s %12s %14s %8s\n", "CLASS", "TYPE", "EVENTS", "BYTES", "MB");
+        for (k = 0; k < r->nclasses && k < 12; k++) {
+            const ct_class *c = &r->classes[k];
+            char nm2[40];
+            trunc_name(c->name, nm2, sizeof(nm2), 28);
+            group_u64(b, sizeof(b), c->count);
+            group_u64(c1, sizeof(c1), c->bytes);
+            total_count += c->count;
+            ct_buf_addf(out, "  %-28s %5d %12s %14s %8.2f\n", nm2, c->type, b, c1,
+                        (double)c->bytes / (1024.0 * 1024.0));
+        }
+        group_u64(b, sizeof(b), total_count);
+        group_u64(c1, sizeof(c1), r->event_bytes);
+        snprintf(mb, sizeof(mb), "%.2f", (double)r->event_bytes / (1024.0 * 1024.0));
+        ct_buf_addf(out, "  %-28s %5s %12s %14s %8s\n", "all events", "", b, c1, mb);
+        if (r->file_bytes) {
+            snprintf(mb, sizeof(mb), "%.2f", (double)r->file_bytes / (1024.0 * 1024.0));
+            group_u64(c1, sizeof(c1), r->file_bytes);
+            ct_buf_addf(out, "  %-28s %5s %12s %14s %8s\n", "file on disk", "", "", c1, mb);
+            if (r->event_bytes * 2 < r->file_bytes)
+                ct_buf_addf(out,
+                    "  The file is much larger than the events in it: ETW reserved space it\n"
+                    "  did not fill, or part of the file was not read. The events are the data.\n");
+        }
+    }
 
     /* driver DPC/ISR time, when the trace has it */
     if (r->nmods && (r->dpc_total > 0 || r->isr_total > 0)) {

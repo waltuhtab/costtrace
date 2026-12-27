@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-#define CT_VERSION_STR "0.1.5"
+#define CT_VERSION_STR "0.1.6"
 
 #define CT_MAX_NAME     64
 #define CT_MAX_SERVICES 200
@@ -70,6 +70,14 @@ typedef struct {
     char     service[96];
 } ct_module;
 
+/* What one event class contributed, by count and by bytes of payload. */
+typedef struct {
+    char     name[40];
+    int      type;
+    uint64_t count;
+    uint64_t bytes;
+} ct_class;
+
 /* One DPC/ISR routine address, before it is known which driver owns it. */
 typedef struct {
     uint64_t addr;
@@ -88,6 +96,10 @@ typedef struct {
     size_t     nmods;
     ct_addr   *addrs;          /* routines no trace module owned */
     size_t     naddrs;
+    ct_class  *classes;        /* every class in the file, by count and bytes */
+    size_t     nclasses;
+    uint64_t   event_bytes;    /* total payload bytes read from the trace */
+    uint64_t   file_bytes;     /* the file on disk */
 
     uint64_t ev_total, ev_cswitch, ev_dpc, ev_isr, ev_proc, ev_thread, ev_image;
     uint64_t switches_unattributed;
