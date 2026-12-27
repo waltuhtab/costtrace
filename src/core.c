@@ -785,7 +785,7 @@ static void append_header(const ct_result *r, const char *title, ct_buf *out)
 
     ct_buf_addf(out, "CostTrace %s  -  %s\n", CT_VERSION_STR, title ? title : "trace");
     fmt_ms(f, sizeof(f), avail);
-    ct_buf_addf(out, "Wall %.2f s    CPUs %d    CPU available %s ms\n",
+    ct_buf_addf(out, "Trace span %.2f s    CPUs %d    CPU available %s ms\n",
                 wall / 1000.0, r->ncpu, f);
 
     group_u64(a, sizeof(a), r->ev_total);

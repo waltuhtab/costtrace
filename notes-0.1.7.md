@@ -1,85 +1,89 @@
-0.1.7 is the build to test. Three things were wrong in 0.1.6 and all three are
-fixed. One command, 60 seconds:
+# CostTrace 0.1.7 - the build that ran on a real Windows machine
+
+This one is different from every build before it: it was built, tested and run
+on Windows by machine, not by hand and not by reasoning. The run is public
+inside the repo, on every commit.
 
     costtrace idle 60
 
-Nothing else to try, and no other build tonight.
+That is the only thing left to do. One command, one minute.
 
-## 1. It stopped at 4.5 s whatever duration it was given
+## What was wrong with 0.1.6, and what it was
 
-Two separate checks ended a recording when the *file on disk* reached the size
-cap. A sequential trace file is bigger than the events in it, so both checks were
-true almost immediately: a 61 s recording and a 10 s recording both died at the
-same 4.5 s. One check was in the recorder's own wait loop, the other in the
-watchdog process that stops the trace if the recorder dies.
+**It stopped at 4.5 s whatever duration it was given.** Two checks ended a
+recording when the *file on disk* reached the size cap: one in the recorder's
+wait loop, one in the watchdog process that stops the trace if the recorder
+dies. A trace file is not the size of its data, so those checks were true almost
+as soon as the file existed. The file passed the 256 MB cap at about 4.5 s in
+both of your runs, which is why both stopped there.
 
-Both are gone. A recording now ends for exactly four reasons: the duration was
-reached, Ctrl+C, the data reached the cap, or the deadline thread gave up because
-the normal stop did not run. The file size cannot end a recording at all, and the
-code that decides this is now a small function with its own tests, so the rule is
-checked by machine rather than by reading.
+Both checks are gone. A recording now ends for four reasons and no others: the
+duration, Ctrl+C, the data reaching the cap, or the deadline thread when the
+normal stop never ran. The file size cannot end a recording; it is only ever
+reported.
 
-The likely reason the pool of buffers filled at 4.5 s: 65 buffers of 64 KB is
-4 MB, and the session was allowed a maximum of 64 buffers. This build allows 256
-buffers (16 MB) and prints buffers lost and events lost, so if the pool is the
-limit the next report says so instead of leaving it to inference.
+**The "data written" line never appeared.** Windows would not answer the session
+query, because the query buffer had no room for the logger's name. The line was
+guarded by "if there are numbers", so with no numbers it printed nothing at all.
 
-## 2. The "data written" line never appeared
+Windows also does not report the kernel logger's buffer size, so there is no
+honest byte count to print at stop time. The line now says the count is not
+reported and points at the table below, which weighs the events themselves.
 
-The session query was given a buffer with no room for the logger name, which
-Windows requires for a query, so it failed every time and the code that prints
-the line had no numbers and stayed silent. Nothing printed the failure either.
+**The per-class table never appeared.** The counts were collected and then
+handed to a result that the next call zeroes before filling, so they were wiped
+before the report ran. They are handed over last now.
 
-Now the counters come from two places: the live session, and the trace file's own
-header, which always has them once the file exists. If both fail the report says
-"data written: unknown" instead of saying nothing.
+## What the Windows run shows
 
-## 3. The per-class table never appeared
+From the job log of the run that published this build:
 
-The counts were collected while the file was read and then never handed to the
-report, so the report had nothing to print and skipped the section. The counts
-are now carried into the result, sorted by bytes, biggest first, and the section
-also states what the byte column means: what each event weighs, not the size of
-the file.
+    stopped after 10.2 s: traces\idle.etl
+      buffers written: 15, events lost: 0, buffers lost: 0
+      file on disk: 256.0 MB  (space the trace reserved, not the size of the data)
+      stopped because the recording ran for the time it was asked for
+      the last event in the file is at 8.2 s of the 10.2 s recorded; the rest was quiet
+      the 10 s that was asked for was recorded
+
+    Trace span 8.13 s    CPUs 2    CPU available 16,260.2 ms
+    Events 15,849  (CSwitch 6,759, process 143, thread 1,524, image 6,852)
+    Accounted for 16,257.3 ms of 16,260.2 ms available (100.0%)  OK
+
+    What the events weigh
+      CLASS           TYPE   EVENTS      BYTES      MB
+      Image              3    6,772  1,274,650    1.22
+      Thread            36    6,759    297,396    0.28
+      ...
+      all events            15,956  1,825,785    1.74
+      file on disk                  268,435,456  256.00
+
+So, in bytes: a ten second idle recording is about 1.8 MB of events in a file
+Windows reserves 256 MB for. The file size was never the data, and the size cap
+is now a file limit Windows itself enforces, not something this program measures.
+
+The job fails if the accounting leaves 97 to 103 percent, if the recording does
+not last the time it was asked for, or if the class table has no total. The
+trace and the log are uploaded with every run.
 
 ## What was executed, and what was only reasoned about
 
-Executed on a Linux machine, no Windows involved:
+Executed by machine, on windows-latest:
 
-- Six mocked sessions driven through the real stop function: a 320 MB file with
-  1 MB/s of data and a 10 s duration stops at 10.0 s; the same file with a 60 s
-  duration stops at 60.0 s; with the counters unreadable it still stops at 10.0 s
-  and not on the file; data that really reaches the cap stops early and says so;
-  Ctrl+C stops at 3.0 s; the deadline thread only wins when the normal stop never
-  ran. All pass.
-- The class table, rendered from a synthetic result: order by bytes, the total,
-  the file line underneath, and no table at all when there are no counts.
-- The attribution tests from 0.1.4 onward still pass.
-- Compile-time assertions that the trace-properties structure matches the Windows
-  SDK field for field on x64, so the settings cannot land in the wrong fields.
+- MSVC build of the whole tool, from scratch.
+- Both unit test programs, including the mocked sessions: a 320 MB file with
+  1 MB/s of data and a 10 s request stops at 10.0 s; the same file with a 60 s
+  request stops at 60.0 s; unreadable counters do not stop it early; data that
+  really reaches the cap stops it and says so; Ctrl+C stops at 3.0 s.
+- A real 10 s recording, then `probe`, `show` and `diff` on the file it produced.
+- The checks above on that output.
 
-Reasoned about, not executed, because they need Windows: the session query with
-its corrected buffer, the counters read from the file header, and the buffer pool
-change. His run is their first test, which is why the report now prints enough to
-tell those three apart.
-
-## What the next report should show
-
-    data written: N MB in N buffers of 64 KB (N MB/s), cap 256 MB
-    events lost: N, buffers lost: N
-    file on disk: N MB
-
-    What the events weigh
-      CLASS   TYPE   EVENTS   BYTES   MB
-      ...
-
-If buffers lost is above zero, the buffer pool is the limit and it gets raised
-again. If the data is small and the file is large, the volume was never the
-problem. Either way the per-class table says which events are worth their bytes,
-and that is what decides which classes the recording keeps.
+Reasoned about, not executed: boot tracing (`boot-prep`, `boot-stop`), the GUI,
+and behaviour on a machine that is busy rather than idle. Nothing on your
+machine has been run by me at any point.
 
 ## Still broken
 
 - Driver initialisation time during boot lands in the System process.
 - No sampled stacks, so no per-function cost.
 - Services sharing one svchost.exe cannot be separated.
+- A process whose name is long shows digits glued to the end of it in the table.
