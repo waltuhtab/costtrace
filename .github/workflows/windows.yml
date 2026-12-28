@@ -84,16 +84,17 @@ jobs:
           Write-Host "no file limit : last event at $($la[0]) s of $($la[1]) s"
           Write-Host "file limit 256: last event at $($lb[0]) s of $($lb[1]) s"
 
-          if ($la[0] -lt 10.0 -and $lb[0] -lt 10.0) {
-            $fail += "neither run wrote events for the whole 12 s: $($la[0]) s and $($lb[0]) s"
-          } else {
-            Write-Host "::notice::one of the two settings keeps writing for the whole recording"
+          if ($la[0] -lt 10.0) {
+            $fail += "the recording without a file limit only wrote events for $($la[0]) s of 12"
+          }
+          if ($lb[0] -lt $la[0] - 1.0) {
+            Write-Host "::warning::a file limit shortens the recording: $($lb[0]) s against $($la[0]) s without one"
           }
 
           foreach ($pair in @(@('A', $a), @('B', $b))) {
             $tag = $pair[0]; $log = $pair[1]
             if ($log -match 'warning: no buffer written') {
-              Write-Host "::warning::run $tag reported a stall: $(($log -split "`n" | Select-String 'warning: no buffer written') -join ' ')"
+              Write-Host "::warning::run $tag reported a stall"
             }
             if ($log -match 'the session had already ended on its own') {
               Write-Host "::warning::run $tag: the session ended before the stop was asked for"
