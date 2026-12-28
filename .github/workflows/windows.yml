@@ -83,6 +83,9 @@ jobs:
           echo ==== B: file limit 256 MB ====
           build\costtrace.exe idle 12 -o traces\b.etl --file-limit 256 > traces\log-b.txt 2>&1
           type traces\log-b.txt
+          echo ==== C: file limit 480 MB ====
+          build\costtrace.exe idle 12 -o traces\c.etl --file-limit 480 > traces\log-c.txt 2>&1
+          type traces\log-c.txt
           echo ==== probe A ====
           build\costtrace.exe probe traces\a.etl >> traces\log-a.txt 2>&1
           echo ==== show A ====
@@ -112,6 +115,11 @@ jobs:
           if ($b -match 'the last event in the file is at ([0-9.]+) s of the ([0-9.]+) s recorded') {
             Write-Host "run B (file limit 256): last event at $([double]$matches[1]) s"
           }
+          $c = Get-Content traces\log-c.txt -Raw
+          if ($c -match 'the last event in the file is at ([0-9.]+) s of the ([0-9.]+) s recorded') {
+            Write-Host "run C (file limit 480): last event at $([double]$matches[1]) s"
+          }
+          if ($c -match 'file on disk: ([0-9.,]+) MB') { Write-Host "run C file on disk: $($matches[1]) MB" }
 
           if ($sa -lt 10.0) { $fail += "run A only wrote events for $sa s of a 12 s recording" }
           if ($pa -lt 97.0) { $fail += "run A accounting is $pa%, under 97" }
