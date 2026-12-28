@@ -67,10 +67,12 @@ static int too_big(const wchar_t *etl, int force)
 {
     unsigned long long bytes = ct_file_bytes(etl);
     char path[512], msg[700];
-    if (force || bytes <= 2ULL * 1024ULL * 1024ULL * 1024ULL) return 0;
+    /* A recording is allowed to reserve up to 2048 MB, so a file this tool made
+     * can be that big and must still be readable without --force. */
+    if (force || bytes <= 2560ULL * 1024ULL * 1024ULL) return 0;
     WideCharToMultiByte(CP_UTF8, 0, etl, -1, path, sizeof(path), NULL, NULL);
     snprintf(msg, sizeof(msg),
-             "%s is %.1f GB, which is not a trace this tool should be reading.\n"
+             "%s is %.1f GB, which is larger than any recording this tool makes.\n"
              "  If you meant it, add --force. Otherwise delete it and record a fresh one.",
              path, (double)bytes / (1024.0 * 1024.0 * 1024.0));
     return fail(msg);
@@ -140,6 +142,7 @@ int main(int argc, char **argv)
         int topn = 15, csv = 0, seconds = 60, force = 0;
         unsigned max_mb = 0;
         unsigned file_limit_mb = 0;
+        int file_limit_given = 0;
         const wchar_t *files[3] = {0, 0, 0};
         int nfiles = 0;
         wchar_t out[1024];
@@ -159,6 +162,7 @@ int main(int argc, char **argv)
             } else if (!strcmp(a, "--file-limit") && i + 1 < wargc) {
                 int v = _wtoi(wargv[++i]);
                 file_limit_mb = v > 0 ? (unsigned)v : 0;
+                file_limit_given = 1;
             } else if (!strcmp(a, "--force")) {
                 force = 1;
             } else if ((!strcmp(a, "-o") || !strcmp(a, "--out")) && i + 1 < wargc) {
@@ -179,6 +183,7 @@ int main(int argc, char **argv)
                 return fail("recording needs an administrator prompt.\n"
                             "  Open Command Prompt as administrator and run the same command again.");
             if (!out[0]) default_etl(out, 1024, L"idle");
+            if (!file_limit_given) file_limit_mb = ct_file_limit_for(seconds);
             if (ct_record_idle(out, seconds, max_mb, file_limit_mb, err, sizeof(err)) != 0) return fail(err);
             return analyze_and_print(out, topn, csv, "idle", force);
         }

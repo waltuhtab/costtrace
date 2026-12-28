@@ -49,6 +49,7 @@ typedef struct {
     int  kind;
     int  seconds;
     unsigned max_mb;
+    unsigned file_limit_mb;
     int  topn;
     wchar_t path[1024];
     wchar_t path2[1024];
@@ -366,7 +367,8 @@ static DWORD WINAPI worker(LPVOID param)
     gui_job *j = (gui_job *)param;
     switch (j->kind) {
     case JOB_RECORD:
-        j->ok = (ct_record_idle(j->path, j->seconds, j->max_mb, 0, j->err, sizeof(j->err)) == 0) &&
+        j->ok = (ct_record_idle(j->path, j->seconds, j->max_mb, j->file_limit_mb,
+                               j->err, sizeof(j->err)) == 0) &&
                 (ct_analyze_etl(j->path, &j->a, j->err, sizeof(j->err)) == 0);
         break;
     case JOB_SHOW:
@@ -532,6 +534,7 @@ static void on_command(WPARAM id)
         if (j->seconds <= 0) j->seconds = 60;
         GetWindowTextW(g_maxmb, tmp, 32);
         j->max_mb = (unsigned)_wtoi(tmp);
+        j->file_limit_mb = ct_file_limit_for(j->seconds);
         GetWindowTextW(g_top, tmp, 32);
         j->topn = _wtoi(tmp);
         default_out(j->path, 1024);

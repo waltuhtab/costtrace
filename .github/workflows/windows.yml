@@ -86,6 +86,11 @@ jobs:
           echo ==== C: file limit 480 MB ====
           build\costtrace.exe idle 12 -o traces\c.etl --file-limit 480 > traces\log-c.txt 2>&1
           type traces\log-c.txt
+          echo ==== D: a full minute with the default limit ====
+          build\costtrace.exe idle 60 -o traces\d.etl > traces\log-d.txt 2>&1
+          type traces\log-d.txt
+          echo ---- show D ----
+          build\costtrace.exe show traces\d.etl >> traces\log-d.txt 2>&1
           echo ==== probe A ====
           build\costtrace.exe probe traces\a.etl >> traces\log-a.txt 2>&1
           echo ==== show A ====
@@ -120,6 +125,14 @@ jobs:
             Write-Host "run C (file limit 480): last event at $([double]$matches[1]) s"
           }
           if ($c -match 'file on disk: ([0-9.,]+) MB') { Write-Host "run C file on disk: $($matches[1]) MB" }
+
+          $d = Get-Content traces\log-d.txt -Raw
+          $sd = 0.0
+          if ($d -match 'the last event in the file is at ([0-9.]+) s of the ([0-9.]+) s recorded') { $sd = [double]$matches[1] }
+          Write-Host "run D (a full minute, default limit): last event at $sd s"
+          if ($sd -lt 55.0) { $fail += "a one minute recording only wrote events for $sd s" }
+          if ($d -match 'is larger than any recording') { $fail += "the tool refused the trace it had just recorded" }
+          if ($d -notmatch 'Accounted for') { $fail += "the minute-long trace could not be read back" }
 
           if ($sa -lt 10.0) { $fail += "run A only wrote events for $sa s of a 12 s recording" }
           if ($pa -lt 97.0) { $fail += "run A accounting is $pa%, under 97" }

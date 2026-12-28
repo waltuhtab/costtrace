@@ -1254,3 +1254,21 @@ void ct_classes_set(ct_result *r, const ct_class *in, size_t n)
     r->classes = cl;
     r->nclasses = n;
 }
+
+/* Windows sizes a trace file from the event rate it sees, not from the bytes it
+ * will hold: a one minute idle recording reserved 3920 MB, and a twelve second
+ * one 432 MB. Asking for a limit makes the file that size instead. The number
+ * below is deliberately far above the data (a minute of idle is a few MB) and
+ * still bounded, because a recording that asks for more than it can write stops
+ * early on some machines: 21 MB per second of recording stopped a 12 s run at
+ * 8 s, while 40 MB per second did not. 32 MB per second sits above the data by
+ * a factor of hundreds and below the reservation Windows would pick. */
+unsigned ct_file_limit_for(int seconds)
+{
+    unsigned long long mb;
+    if (seconds < 1) seconds = 1;
+    mb = 64ULL + (unsigned long long)seconds * 32ULL;
+    if (mb > 2048ULL) mb = 2048ULL;
+    if (mb < 64ULL) mb = 64ULL;
+    return (unsigned)mb;
+}

@@ -200,6 +200,10 @@ void        ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s)
 /* Windows layer (etw.c, services.c). */
 int  ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned file_limit_mb,
                     char *err, size_t errlen);
+/* The size Windows should be allowed to reserve for a recording of this length.
+ * Left to itself, Windows reserved 3920 MB for a one minute idle trace, because
+ * it sizes the file from the event rate rather than from the data. */
+unsigned ct_file_limit_for(int seconds);
 int  ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen);
 int  ct_probe_etl(const wchar_t *etl, ct_buf *out, char *err, size_t errlen);
 void ct_services_annotate(ct_result *r);
