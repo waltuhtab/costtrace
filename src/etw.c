@@ -730,9 +730,15 @@ typedef struct {
 } rec_state;
 
 static rec_state *g_rec;
+static int g_last_stalled;
 
 /* Ask a recording in this process to stop, the same way Ctrl+C does. The window
  * calls this when it closes, so closing the window cannot leave a session. */
+int ct_last_recording_stalled(void)
+{
+    return g_last_stalled;
+}
+
 void ct_record_cancel(void)
 {
     if (!g_rec) return;
@@ -869,12 +875,12 @@ int ct_watchdog_main(unsigned parent_pid, int seconds, unsigned max_mb, const wc
 
 static int start_watchdog(int seconds, unsigned max_mb, const wchar_t *etl)
 {
-    wchar_t exe[MAX_PATH], cmd[1400];
+    wchar_t exe[MAX_PATH], cmd[2048];
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
 
     if (!GetModuleFileNameW(NULL, exe, MAX_PATH)) return -1;
-    _snwprintf(cmd, 1400, L"\"%ls\" --watchdog %lu %d %u \"%ls\"",
+    _snwprintf(cmd, 2048, L"\"%ls\" --watchdog %lu %d %u \"%ls\"",
                exe, (unsigned long)GetCurrentProcessId(), seconds, max_mb, etl);
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
@@ -1120,6 +1126,7 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned fi
         }
     }
     printf("stopped after %.1f s: %ls\n", secs, etl);
+    g_last_stalled = (fin2.stall_s > 0.0 && file_limit_mb > 0) ? 1 : 0;
     ct_buf_init(&b);
     ct_stop_lines(&b, secs, &fin2);
     if (b.p) fputs(b.p, stdout);

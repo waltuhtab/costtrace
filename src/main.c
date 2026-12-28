@@ -26,6 +26,9 @@ static const char *USAGE =
 "        Arm the next boot, then reboot. Needs an administrator prompt.\n"
 "  costtrace boot-stop <file.etl> [--top N]\n"
 "        Save the boot trace after the reboot and rank it.\n"
+"  costtrace clean [days]\n"
+"        Delete the traces this tool recorded, older than N days (default 0, all).\n"
+"        A recording reserves hundreds of megabytes, so they add up.\n"
 "  costtrace stop\n"
 "        Stop a trace session CostTrace left running and cancel an armed boot\n"
 "        trace. Run this if a recording was interrupted.\n"
@@ -128,6 +131,15 @@ int main(int argc, char **argv)
         return ct_watchdog_main((unsigned)_wtoi(wargv[2]), _wtoi(wargv[3]),
                                 (unsigned)_wtoi(wargv[4]), wargv[5]);
     }
+    if (!strcmp(cmd, "clean")) {
+        int days = 0;
+        int n;
+        if (wargc > 2) days = _wtoi(wargv[2]);
+        n = ct_clean_traces(days);
+        if (n < 0) return fail("could not look in the trace folder");
+        printf("deleted %d trace file%s.\n", n, n == 1 ? "" : "s");
+        return 0;
+    }
     if (!strcmp(cmd, "stop")) {
         char err[512];
         int r = ct_stop_session(err, sizeof(err));
@@ -153,7 +165,8 @@ int main(int argc, char **argv)
             WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, a, sizeof(a), NULL, NULL);
             if (!strcmp(a, "--top") && i + 1 < wargc) {
                 topn = _wtoi(wargv[++i]);
-                if (topn <= 0) topn = 0;
+                if (topn < 0) topn = 0;
+                if (topn > 1000) topn = 1000;
             } else if (!strcmp(a, "--csv")) {
                 csv = 1;
             } else if (!strcmp(a, "--max-mb") && i + 1 < wargc) {
@@ -166,7 +179,12 @@ int main(int argc, char **argv)
             } else if (!strcmp(a, "--force")) {
                 force = 1;
             } else if ((!strcmp(a, "-o") || !strcmp(a, "--out")) && i + 1 < wargc) {
-                wcscpy(out, wargv[++i]);
+                const wchar_t *p = wargv[++i];
+                if (wcslen(p) >= 1024) {
+                    fprintf(stderr, "costtrace: that output path is too long\n");
+                    return 2;
+                }
+                wcscpy(out, p);
             } else if (a[0] == '-') {
                 fprintf(stderr, "costtrace: unknown option %s\n", a);
                 return 2;
@@ -179,12 +197,21 @@ int main(int argc, char **argv)
             char err[512];
             if (nfiles > 0) seconds = _wtoi(files[0]);
             if (seconds <= 0) seconds = 60;
+            if (seconds > 86400) {
+                printf("recording for %d s is longer than a day; using 86400 s instead\n", seconds);
+                seconds = 86400;
+            }
             if (!ct_is_elevated())
                 return fail("recording needs an administrator prompt.\n"
                             "  Open Command Prompt as administrator and run the same command again.");
             if (!out[0]) default_etl(out, 1024, L"idle");
             if (!file_limit_given) file_limit_mb = ct_file_limit_for(seconds);
             if (ct_record_idle(out, seconds, max_mb, file_limit_mb, err, sizeof(err)) != 0) return fail(err);
+            if (ct_last_recording_stalled()) {
+                printf("\nthat recording stopped early because Windows would not extend the file,\n"
+                       "so it is being recorded again with no file limit; the file will be larger.\n\n");
+                if (ct_record_idle(out, seconds, max_mb, 0, err, sizeof(err)) != 0) return fail(err);
+            }
             return analyze_and_print(out, topn, csv, "idle", force);
         }
 

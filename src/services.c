@@ -260,3 +260,41 @@ void ct_services_annotate_drivers(ct_result *r)
         if (name) snprintf(r->mods[i].service, sizeof(r->mods[i].service), "%s", name);
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* cleaning up                                                         */
+/* ------------------------------------------------------------------ */
+
+int ct_clean_traces(int days)
+{
+    wchar_t dir[MAX_PATH], pat[MAX_PATH], home[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    FILETIME now;
+    ULARGE_INTEGER now64;
+    int deleted = 0;
+
+    if (!GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH)) return -1;
+    _snwprintf(dir, MAX_PATH, L"%ls\\costtrace", home);
+    _snwprintf(pat, MAX_PATH, L"%ls\\costtrace\\*.etl", home);
+    h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    GetSystemTimeAsFileTime(&now);
+    now64.LowPart = now.dwLowDateTime;
+    now64.HighPart = now.dwHighDateTime;
+    do {
+        ULARGE_INTEGER w;
+        unsigned long long age_days;
+        wchar_t full[MAX_PATH];
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        w.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+        w.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+        if (w.QuadPart > now64.QuadPart) continue;
+        age_days = (now64.QuadPart - w.QuadPart) / (10000000ULL * 60ULL * 60ULL * 24ULL);
+        if (days > 0 && age_days < (unsigned long long)days) continue;
+        _snwprintf(full, MAX_PATH, L"%ls\\costtrace\\%ls", home, fd.cFileName);
+        if (DeleteFileW(full)) deleted++;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return deleted;
+}

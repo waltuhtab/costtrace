@@ -369,6 +369,8 @@ static DWORD WINAPI worker(LPVOID param)
     case JOB_RECORD:
         j->ok = (ct_record_idle(j->path, j->seconds, j->max_mb, j->file_limit_mb,
                                j->err, sizeof(j->err)) == 0) &&
+                (!ct_last_recording_stalled() ||
+                 ct_record_idle(j->path, j->seconds, j->max_mb, 0, j->err, sizeof(j->err)) == 0) &&
                 (ct_analyze_etl(j->path, &j->a, j->err, sizeof(j->err)) == 0);
         break;
     case JOB_SHOW:
@@ -420,6 +422,11 @@ static void set_busy(int busy)
 static void start_job(gui_job *j)
 {
     if (g_thread) { CloseHandle(g_thread); g_thread = NULL; }
+    if (g_job) {                 /* the previous job's results are no longer shown */
+        ct_result_free(&g_job->a);
+        ct_result_free(&g_job->b);
+        free(g_job);
+    }
     g_job = j;
     set_busy(1);
     set_status(j->kind == JOB_RECORD ? L"Recording. Leave the machine alone, then this fills in."

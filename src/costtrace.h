@@ -204,6 +204,9 @@ int  ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned f
  * Left to itself, Windows reserved 3920 MB for a one minute idle trace, because
  * it sizes the file from the event rate rather than from the data. */
 unsigned ct_file_limit_for(int seconds);
+/* 1 when the last recording stopped writing before its time was up, which means
+ * Windows refused to extend the file. The caller records again without a limit. */
+int  ct_last_recording_stalled(void);
 int  ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen);
 int  ct_probe_etl(const wchar_t *etl, ct_buf *out, char *err, size_t errlen);
 void ct_services_annotate(ct_result *r);
@@ -224,5 +227,8 @@ void ct_record_cancel(void);
 int  ct_gui_main(void);
 int  ct_gui_selftest(void);
 int  ct_is_elevated(void);
+/* Delete recorded traces from the user's trace folder, older than `days` days
+ * (0 = all). Returns the number deleted, or -1 if the folder could not be read. */
+int  ct_clean_traces(int days);
 
 #endif /* COSTTRACE_H */
