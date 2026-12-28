@@ -1159,7 +1159,12 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned fi
         int status;
         if (reason == 1 || reason == 3) status = CT_REC_STOPPED;
         else if (reason == 4) status = CT_REC_CAPPED;
-        else if (!fin_running || (fin2.span_s > 0.0 && fin2.span_s < (double)seconds - 2.0))
+        /* Truncation is measured from the trace itself, not from whether the
+         * session was still there when the stop was asked for: the kernel logger
+         * routinely reports as gone a moment before the stop lands, and a healthy
+         * 60 s recording was being called INCOMPLETE because of it. A span of
+         * zero means the header could not be read, which is not a truncation. */
+        else if (fin2.span_s > 0.0 && fin2.span_s < (double)seconds - 2.0)
             status = CT_REC_TRUNCATED;
         else status = CT_REC_OK;
         g_last_stalled = status;
