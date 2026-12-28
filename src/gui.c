@@ -32,6 +32,14 @@
 #define ID_BOOTSTOP 1015
 #define ID_EXIT     1016
 #define ID_SAVE     1017
+#define ID_AB_ICON  1101
+#define ID_AB_NAME  1102
+#define ID_AB_VER   1103
+#define ID_AB_DESC  1104
+#define ID_AB_COPY  1105
+#define ID_AB_LIC   1106
+#define ID_AB_URL   1107
+#define ID_AB_OK    1108
 
 #define WM_APP_DONE (WM_APP + 1)
 
@@ -76,6 +84,139 @@ static const char *about_text(void)
         "Licence: MIT. Copyright (c) 2026 waltuhtab.\n"
         "https://github.com/waltuhtab/costtrace\n");
     return text;
+}
+
+/* A small about box in the shape Windows applications use: the application's
+ * icon, the name in a heavier font, the version under it, a line about what the
+ * program does, the copyright, the licence and where the source lives, with one
+ * OK button. Plain static controls, stock font, no custom drawing. */
+static HFONT g_about_name_font;
+static int   g_about_class_done;
+
+static LRESULT CALLBACK about_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_CREATE: {
+        HINSTANCE inst = GetModuleHandleW(NULL);
+        HICON icon;
+        HWND c;
+        LOGFONTW lf;
+
+        icon = (HICON)LoadImageW(inst, L"APPICON", IMAGE_ICON, 64, 64, LR_DEFAULTCOLOR);
+        if (!icon) icon = LoadIconW(inst, L"APPICON");
+        if (!icon) icon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+        c = CreateWindowW(L"STATIC", NULL, WS_CHILD | WS_VISIBLE | SS_ICON,
+                          20, 20, 64, 64, h, (HMENU)ID_AB_ICON, NULL, NULL);
+        SendMessageW(c, STM_SETICON, (WPARAM)icon, 0);
+
+        memset(&lf, 0, sizeof(lf));
+        lf.lfHeight = -20;
+        lf.lfWeight = FW_SEMIBOLD;
+        lf.lfCharSet = DEFAULT_CHARSET;
+        wcscpy(lf.lfFaceName, L"Segoe UI");
+        g_about_name_font = CreateFontIndirectW(&lf);
+        if (!g_about_name_font) g_about_name_font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+
+        c = CreateWindowW(L"STATIC", L"CostTrace", WS_CHILD | WS_VISIBLE | SS_LEFT,
+                          100, 20, 400, 26, h, (HMENU)ID_AB_NAME, NULL, NULL);
+        SendMessageW(c, WM_SETFONT, (WPARAM)g_about_name_font, TRUE);
+
+        {
+            wchar_t ver[96];
+            swprintf(ver, 96, L"Version %hs", CT_VERSION_STR);
+            c = CreateWindowW(L"STATIC", ver, WS_CHILD | WS_VISIBLE | SS_LEFT,
+                              100, 48, 400, 20, h, (HMENU)ID_AB_VER, NULL, NULL);
+        }
+        SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
+
+        c = CreateWindowW(L"STATIC",
+                          L"Records a Windows boot or a period of idle and ranks what the\n"
+                          L"machine spent its time on: processes, then the services and\n"
+                          L"drivers behind them, in milliseconds.",
+                          WS_CHILD | WS_VISIBLE | SS_LEFT,
+                          100, 74, 400, 60, h, (HMENU)ID_AB_DESC, NULL, NULL);
+        SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
+
+        c = CreateWindowW(L"STATIC", L"Copyright (c) 2026 waltuhtab", WS_CHILD | WS_VISIBLE | SS_LEFT,
+                          100, 140, 400, 20, h, (HMENU)ID_AB_COPY, NULL, NULL);
+        SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
+
+        c = CreateWindowW(L"STATIC", L"Licence: MIT", WS_CHILD | WS_VISIBLE | SS_LEFT,
+                          100, 160, 400, 20, h, (HMENU)ID_AB_LIC, NULL, NULL);
+        SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
+
+        c = CreateWindowW(L"STATIC", L"github.com/waltuhtab/costtrace", WS_CHILD | WS_VISIBLE | SS_LEFT,
+                          100, 180, 400, 20, h, (HMENU)ID_AB_URL, NULL, NULL);
+        SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
+
+        c = CreateWindowW(L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                          410, 224, 84, 26, h, (HMENU)ID_AB_OK, NULL, NULL);
+        SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
+        return 0;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wp) == ID_AB_OK || LOWORD(wp) == IDCANCEL) {
+            DestroyWindow(h);
+            return 0;
+        }
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        if (g_about_name_font) {
+            DeleteObject(g_about_name_font);
+            g_about_name_font = NULL;
+        }
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static HWND about_create(HWND owner)
+{
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    if (!g_about_class_done) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = about_proc;
+        wc.hInstance = inst;
+        wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"CostTraceAbout";
+        RegisterClassW(&wc);
+        g_about_class_done = 1;
+    }
+    return CreateWindowExW(WS_EX_DLGMODALFRAME, L"CostTraceAbout", L"About CostTrace",
+                           WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                           CW_USEDEFAULT, CW_USEDEFAULT, 520, 300,
+                           owner, NULL, inst, NULL);
+}
+
+static void show_about(HWND owner)
+{
+    HWND a = about_create(owner);
+    MSG m;
+    RECT r, ro;
+    if (!a) return;
+    /* centre it on the main window */
+    GetWindowRect(owner, &ro);
+    GetWindowRect(a, &r);
+    SetWindowPos(a, NULL, ro.left + (ro.right - ro.left - (r.right - r.left)) / 2,
+                 ro.top + (ro.bottom - ro.top - (r.bottom - r.top)) / 2, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER);
+    EnableWindow(owner, FALSE);
+    ShowWindow(a, SW_SHOW);
+    SetFocus(GetDlgItem(a, ID_AB_OK));
+    while (IsWindow(a)) {
+        if (!GetMessageW(&m, NULL, 0, 0)) break;
+        if (!IsDialogMessageW(a, &m)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    EnableWindow(owner, TRUE);
+    SetActiveWindow(owner);
 }
 
 static void set_status(const wchar_t *s)
@@ -448,12 +589,9 @@ static void on_command(WPARAM id)
         start_job(j);
         return;
     }
-    case ID_ABOUT: {
-        wchar_t text[1400];
-        MultiByteToWideChar(CP_UTF8, 0, about_text(), -1, text, 1400);
-        MessageBoxW(g_main, text, L"About CostTrace", MB_OK | MB_ICONINFORMATION);
+    case ID_ABOUT:
+        show_about(g_main);
         return;
-    }
     case ID_BOOTARM: {
         char err[512];
         if (MessageBoxW(g_main, L"Arm a trace of the next boot? You then restart the machine.",
@@ -552,7 +690,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                           946, 14, 30, 20, h, NULL, NULL, NULL);
         SendMessageW(b, WM_SETFONT, (WPARAM)g_font, TRUE);
         g_top = CreateWindowW(L"EDIT", L"15", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER,
-                              976, 10, 40, 22, h, (HMENU)ID_TOP, NULL, NULL);
+                              976, 10, 44, 22, h, (HMENU)ID_TOP, NULL, NULL);
         SendMessageW(g_top, WM_SETFONT, (WPARAM)g_font, TRUE);
 
         g_status = CreateWindowW(L"STATIC", L"Record a minute of idle, or open a trace.",
@@ -659,7 +797,7 @@ static HWND gui_init_window(void)
     RegisterClassW(&wc);
 
     g_main = CreateWindowW(L"CostTraceWindow", L"CostTrace", WS_OVERLAPPEDWINDOW,
-                           CW_USEDEFAULT, CW_USEDEFAULT, 1024, 640, NULL, NULL, inst, NULL);
+                           CW_USEDEFAULT, CW_USEDEFAULT, 1240, 700, NULL, NULL, inst, NULL);
     return g_main;
 }
 
@@ -705,6 +843,34 @@ int ct_gui_selftest(void)
     if (!strstr(about, "CostTrace") || !strstr(about, "MIT")) {
         printf("gui selftest: about text incomplete\n");
         bad++;
+    }
+    {
+        HWND a = about_create(g_main);
+        static const int aids[] = {ID_AB_ICON, ID_AB_NAME, ID_AB_VER, ID_AB_DESC,
+                                   ID_AB_COPY, ID_AB_LIC, ID_AB_URL, ID_AB_OK};
+        if (!a) {
+            printf("gui selftest: the about box could not be created\n");
+            bad++;
+        } else {
+            for (i = 0; i < (int)(sizeof(aids) / sizeof(aids[0])); i++) {
+                if (!GetDlgItem(a, aids[i])) {
+                    printf("gui selftest: about control %d missing\n", aids[i]);
+                    bad++;
+                }
+            }
+            {
+                wchar_t ver[96];
+                GetWindowTextW(GetDlgItem(a, ID_AB_VER), ver, 96);
+                if (!wcsstr(ver, L"Version ")) {
+                    printf("gui selftest: the about box shows no version\n");
+                    bad++;
+                } else {
+                    printf("gui selftest: about box shows \"%ls\"\n", ver);
+                }
+            }
+            printf("gui selftest: about box built with its icon, name, version, licence and OK button\n");
+            DestroyWindow(a);
+        }
     }
     printf("gui selftest: %s\n", bad ? "FAILED" : "window, controls and about text all present");
     printf("--- about ---\n%s", about);

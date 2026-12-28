@@ -55,6 +55,8 @@ jobs:
           if ($g -notmatch 'window, controls and about text all present') { Write-Host "::error::the self test did not report success"; exit 1 }
           if ($g -notmatch 'CostTrace 0\.1\.') { Write-Host "::error::the About text has no version"; exit 1 }
           if ($g -notmatch 'MIT') { Write-Host "::error::the About text has no licence"; exit 1 }
+          if ($g -notmatch 'about box built with its icon, name, version, licence and OK button') { Write-Host "::error::the about box did not build"; exit 1 }
+          if ($g -notmatch 'about box shows "Version 0\.1\.') { Write-Host "::error::the about box shows no version"; exit 1 }
 
           # no arguments at all must open the window and stay open
           $p = Start-Process -FilePath "build\costtrace.exe" -PassThru
