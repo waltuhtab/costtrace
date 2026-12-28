@@ -45,6 +45,32 @@ jobs:
           call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat"
           build.bat test
 
+      - name: The window: build it, start it with no arguments, and read its About text
+        shell: pwsh
+        run: |
+          if (-not (Test-Path traces)) { New-Item -ItemType Directory traces | Out-Null }
+          & build\costtrace.exe --gui-selftest *>&1 | Tee-Object -FilePath traces\gui.txt
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::the window self test failed"; exit 1 }
+          $g = Get-Content traces\gui.txt -Raw
+          if ($g -notmatch 'window, controls and about text all present') { Write-Host "::error::the self test did not report success"; exit 1 }
+          if ($g -notmatch 'CostTrace 0\.1\.') { Write-Host "::error::the About text has no version"; exit 1 }
+          if ($g -notmatch 'MIT') { Write-Host "::error::the About text has no licence"; exit 1 }
+
+          # no arguments at all must open the window and stay open
+          $p = Start-Process -FilePath "build\costtrace.exe" -PassThru
+          Start-Sleep -Seconds 4
+          $p.Refresh()
+          if ($p.HasExited) { Write-Host "::error::started with no arguments, it exited instead of opening a window"; exit 1 }
+          Write-Host "::notice::the window started with no arguments and stayed open (pid $($p.Id))"
+          Stop-Process -Id $p.Id -Force
+
+          # any argument must still be the command line
+          & build\costtrace.exe help *>&1 | Tee-Object -FilePath traces\help.txt
+          $h = Get-Content traces\help.txt -Raw
+          if ($h -notmatch 'costtrace idle') { Write-Host "::error::the command line no longer answers help"; exit 1 }
+          if ($h -notmatch 'With no arguments at all, the window') { Write-Host "::error::the usage text does not say the window is the default"; exit 1 }
+          Write-Host "::notice::command line unchanged with arguments"
+
       - name: Record twice, with and without a file limit
         shell: cmd
         run: |

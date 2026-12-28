@@ -731,6 +731,15 @@ typedef struct {
 
 static rec_state *g_rec;
 
+/* Ask a recording in this process to stop, the same way Ctrl+C does. The window
+ * calls this when it closes, so closing the window cannot leave a session. */
+void ct_record_cancel(void)
+{
+    if (!g_rec) return;
+    InterlockedExchange(&g_rec->reason, 3);
+    if (InterlockedExchange(&g_rec->done, 1) == 0) stop_kernel_session();
+}
+
 /* The session must end even if the wait loop is stuck or the console is gone,
  * so a second thread owns the deadline. */
 static DWORD WINAPI watchdog_proc(LPVOID p)

@@ -30,7 +30,8 @@ static const char *USAGE =
 "        Stop a trace session CostTrace left running and cancel an armed boot\n"
 "        trace. Run this if a recording was interrupted.\n"
 "  costtrace gui\n"
-"        The same thing in a plain window.\n"
+"        The same thing in a plain window. With no arguments at all, the window\n"
+"        opens; any argument keeps the command line behaviour above.\n"
 "\n"
 "Options: --max-mb N sets the size the recording may reach (8 to 2048 MB, default\n"
 "256; there is no unlimited setting), --file-limit N asks Windows to size the\n"
@@ -107,7 +108,8 @@ int main(int argc, char **argv)
     (void)argc; (void)argv;
     SetConsoleOutputCP(CP_UTF8);
     wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
-    if (!wargv || wargc < 2) { say(USAGE); return wargc ? 0 : 1; }
+    if (!wargv) return 1;
+    if (wargc < 2) return ct_gui_main();   /* no arguments: the window */
 
     WideCharToMultiByte(CP_UTF8, 0, wargv[1], -1, cmdbuf, sizeof(cmdbuf), NULL, NULL);
     cmd = cmdbuf;
@@ -116,10 +118,8 @@ int main(int argc, char **argv)
         say(USAGE);
         return 0;
     }
-    if (!strcmp(cmd, "gui")) {
-        extern int ct_gui_main(void);
-        return ct_gui_main();
-    }
+    if (!strcmp(cmd, "gui")) return ct_gui_main();
+    if (!strcmp(cmd, "--gui-selftest")) return ct_gui_selftest();
     if (!strcmp(cmd, "--watchdog")) {
         /* internal: --watchdog <parent pid> <seconds> <max_mb> <etl> */
         if (wargc < 6) return 2;

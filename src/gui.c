@@ -23,27 +23,60 @@
 #define ID_LIST     1006
 #define ID_STATUS   1007
 #define ID_FOOTER   1008
+#define ID_MAXMB    1009
+#define ID_TOP      1010
+#define ID_STOP     1011
+#define ID_PROBE    1012
+#define ID_ABOUT    1013
+#define ID_BOOTARM  1014
+#define ID_BOOTSTOP 1015
+#define ID_EXIT     1016
+#define ID_SAVE     1017
 
 #define WM_APP_DONE (WM_APP + 1)
 
-enum { JOB_RECORD = 1, JOB_SHOW, JOB_DIFF };
+enum { JOB_RECORD = 1, JOB_SHOW, JOB_DIFF, JOB_PROBE };
 
 typedef struct {
     int  kind;
     int  seconds;
+    unsigned max_mb;
+    int  topn;
     wchar_t path[1024];
     wchar_t path2[1024];
     int  ok;
     char err[512];
     ct_result a;
     ct_result b;
+    char text[16384];
 } gui_job;
 
-static HWND g_main, g_list, g_status, g_footer, g_seconds;
+static HWND g_main, g_list, g_status, g_footer, g_seconds, g_maxmb, g_top;
 static HFONT g_font;
 static gui_job *g_job;
 static HANDLE g_thread;
 static int g_diff_view;
+
+/* What this program is, in the words the About window shows. Kept in one place
+ * so the self test can prove it is there. */
+static const char *about_text(void)
+{
+    static char text[1200];
+    snprintf(text, sizeof(text),
+        "CostTrace " CT_VERSION_STR "\n"
+        "\n"
+        "Records a Windows boot, or a period of idle, and ranks what the machine\n"
+        "spent its time on: processes first, then the services and drivers behind\n"
+        "them, in milliseconds and as a share of the time available.\n"
+        "\n"
+        "No kernel driver and no sampling: every number comes from context switch,\n"
+        "DPC and interrupt events in an Event Tracing for Windows file, so the rows\n"
+        "add up instead of being estimated.\n"
+        "\n"
+        "Licence: MIT. Copyright (c) 2026 waltuhtab.\n"
+        "https://github.com/waltuhtab/costtrace\n");
+    return text;
+}
 
 static void set_status(const wchar_t *s)
 {
@@ -192,7 +225,7 @@ static DWORD WINAPI worker(LPVOID param)
     gui_job *j = (gui_job *)param;
     switch (j->kind) {
     case JOB_RECORD:
-        j->ok = (ct_record_idle(j->path, j->seconds, 0, 0, j->err, sizeof(j->err)) == 0) &&
+        j->ok = (ct_record_idle(j->path, j->seconds, j->max_mb, 0, j->err, sizeof(j->err)) == 0) &&
                 (ct_analyze_etl(j->path, &j->a, j->err, sizeof(j->err)) == 0);
         break;
     case JOB_SHOW:
@@ -202,6 +235,16 @@ static DWORD WINAPI worker(LPVOID param)
         j->ok = ct_analyze_etl(j->path, &j->a, j->err, sizeof(j->err)) == 0 &&
                 ct_analyze_etl(j->path2, &j->b, j->err, sizeof(j->err)) == 0;
         break;
+    case JOB_PROBE: {
+        ct_buf b;
+        ct_buf_init(&b);
+        j->ok = ct_probe_etl(j->path, &b, j->err, sizeof(j->err)) == 0;
+        if (j->ok && b.p) {
+            snprintf(j->text, sizeof(j->text), "%s", b.p);
+        }
+        ct_buf_free(&b);
+        break;
+    }
     }
     if (j->ok) {
         ct_services_annotate(&j->a);
@@ -224,7 +267,11 @@ static void set_busy(int busy)
     EnableWindow(GetDlgItem(g_main, ID_OPEN), !busy);
     EnableWindow(GetDlgItem(g_main, ID_COMPARE), !busy);
     EnableWindow(GetDlgItem(g_main, ID_CSV), !busy);
+    EnableWindow(GetDlgItem(g_main, ID_PROBE), !busy);
+    EnableWindow(GetDlgItem(g_main, ID_STOP), !busy);
     EnableWindow(g_seconds, !busy);
+    EnableWindow(g_maxmb, !busy);
+    EnableWindow(g_top, !busy);
 }
 
 static void start_job(gui_job *j)
@@ -250,6 +297,22 @@ static void pick_etl(wchar_t *out, size_t cap, const wchar_t *title)
     ofn.lpstrTitle = title;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
     GetOpenFileNameW(&ofn);
+}
+
+static void pick_save(wchar_t *out, size_t cap, const wchar_t *title)
+{
+    OPENFILENAMEW ofn;
+    out[0] = 0;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_main;
+    ofn.lpstrFilter = L"Trace files (*.etl)\0*.etl\0All files\0*.*\0";
+    ofn.lpstrFile = out;
+    ofn.nMaxFile = (DWORD)cap;
+    ofn.lpstrTitle = title;
+    ofn.lpstrDefExt = L"etl";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    GetSaveFileNameW(&ofn);
 }
 
 static void default_out(wchar_t *out, size_t cap)
@@ -326,6 +389,10 @@ static void on_command(WPARAM id)
         j->kind = JOB_RECORD;
         j->seconds = _wtoi(tmp);
         if (j->seconds <= 0) j->seconds = 60;
+        GetWindowTextW(g_maxmb, tmp, 32);
+        j->max_mb = (unsigned)_wtoi(tmp);
+        GetWindowTextW(g_top, tmp, 32);
+        j->topn = _wtoi(tmp);
         default_out(j->path, 1024);
         start_job(j);
         return;
@@ -358,6 +425,70 @@ static void on_command(WPARAM id)
     case ID_CSV:
         export_csv();
         return;
+    case ID_STOP: {
+        char err[512];
+        int r = ct_stop_session(err, sizeof(err));
+        if (r < 0) {
+            wchar_t text[600];
+            MultiByteToWideChar(CP_UTF8, 0, err, -1, text, 600);
+            MessageBoxW(g_main, text, L"CostTrace", MB_ICONERROR);
+        } else {
+            set_status(r ? L"Stopped the trace session." : L"Nothing of ours was running.");
+        }
+        return;
+    }
+    case ID_PROBE: {
+        wchar_t path[1024];
+        pick_etl(path, 1024, L"Probe a trace");
+        if (!path[0]) return;
+        j = (gui_job *)calloc(1, sizeof(*j));
+        if (!j) return;
+        j->kind = JOB_PROBE;
+        wcscpy(j->path, path);
+        start_job(j);
+        return;
+    }
+    case ID_ABOUT: {
+        wchar_t text[1400];
+        MultiByteToWideChar(CP_UTF8, 0, about_text(), -1, text, 1400);
+        MessageBoxW(g_main, text, L"About CostTrace", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    case ID_BOOTARM: {
+        char err[512];
+        if (MessageBoxW(g_main, L"Arm a trace of the next boot? You then restart the machine.",
+                        L"CostTrace", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+        if (ct_boot_prepare(err, sizeof(err)) != 0) {
+            wchar_t text[600];
+            MultiByteToWideChar(CP_UTF8, 0, err, -1, text, 600);
+            MessageBoxW(g_main, text, L"CostTrace", MB_ICONERROR);
+        } else {
+            MessageBoxW(g_main, L"Armed. Restart the machine, then use Tools > Save and rank "
+                                L"the boot trace.", L"CostTrace", MB_OK | MB_ICONINFORMATION);
+        }
+        return;
+    }
+    case ID_BOOTSTOP: {
+        wchar_t path[1024];
+        char err[512];
+        pick_save(path, 1024, L"Save the boot trace as");
+        if (!path[0]) return;
+        if (ct_boot_stop(path, err, sizeof(err)) != 0) {
+            wchar_t text[600];
+            MultiByteToWideChar(CP_UTF8, 0, err, -1, text, 600);
+            MessageBoxW(g_main, text, L"CostTrace", MB_ICONERROR);
+            return;
+        }
+        j = (gui_job *)calloc(1, sizeof(*j));
+        if (!j) return;
+        j->kind = JOB_SHOW;
+        wcscpy(j->path, path);
+        start_job(j);
+        return;
+    }
+    case ID_EXIT:
+        PostMessageW(g_main, WM_CLOSE, 0, 0);
+        return;
     }
 }
 
@@ -367,7 +498,26 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CREATE: {
         HWND b;
         RECT rc;
+        HMENU mb = CreateMenu(), file = CreatePopupMenu(), tools = CreatePopupMenu();
+        HMENU help = CreatePopupMenu();
         GetClientRect(h, &rc);
+
+        AppendMenuW(file, MF_STRING, ID_RECORD, L"&Record idle");
+        AppendMenuW(file, MF_STRING, ID_OPEN, L"&Open a trace...");
+        AppendMenuW(file, MF_STRING, ID_COMPARE, L"&Compare two traces...");
+        AppendMenuW(file, MF_STRING, ID_CSV, L"Export &CSV...");
+        AppendMenuW(file, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(file, MF_STRING, ID_EXIT, L"E&xit");
+        AppendMenuW(tools, MF_STRING, ID_PROBE, L"&Probe a trace...");
+        AppendMenuW(tools, MF_STRING, ID_STOP, L"&Stop a running session");
+        AppendMenuW(tools, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(tools, MF_STRING, ID_BOOTARM, L"&Arm a boot trace (then restart)");
+        AppendMenuW(tools, MF_STRING, ID_BOOTSTOP, L"&Save and rank the boot trace...");
+        AppendMenuW(help, MF_STRING, ID_ABOUT, L"&About CostTrace");
+        AppendMenuW(mb, MF_POPUP, (UINT_PTR)file, L"&File");
+        AppendMenuW(mb, MF_POPUP, (UINT_PTR)tools, L"&Tools");
+        AppendMenuW(mb, MF_POPUP, (UINT_PTR)help, L"&Help");
+        SetMenu(h, mb);
         b = CreateWindowW(L"BUTTON", L"Record idle", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
                           8, 8, 110, 26, h, (HMENU)ID_RECORD, NULL, NULL);
         SendMessageW(b, WM_SETFONT, (WPARAM)g_font, TRUE);
@@ -386,6 +536,24 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         b = CreateWindowW(L"BUTTON", L"Export CSV", WS_CHILD | WS_VISIBLE,
                           510, 8, 110, 26, h, (HMENU)ID_CSV, NULL, NULL);
         SendMessageW(b, WM_SETFONT, (WPARAM)g_font, TRUE);
+        b = CreateWindowW(L"BUTTON", L"Probe...", WS_CHILD | WS_VISIBLE,
+                          626, 8, 90, 26, h, (HMENU)ID_PROBE, NULL, NULL);
+        SendMessageW(b, WM_SETFONT, (WPARAM)g_font, TRUE);
+        b = CreateWindowW(L"BUTTON", L"Stop session", WS_CHILD | WS_VISIBLE,
+                          722, 8, 110, 26, h, (HMENU)ID_STOP, NULL, NULL);
+        SendMessageW(b, WM_SETFONT, (WPARAM)g_font, TRUE);
+        b = CreateWindowW(L"STATIC", L"cap MB", WS_CHILD | WS_VISIBLE,
+                          840, 14, 50, 20, h, NULL, NULL, NULL);
+        SendMessageW(b, WM_SETFONT, (WPARAM)g_font, TRUE);
+        g_maxmb = CreateWindowW(L"EDIT", L"256", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER,
+                                890, 10, 50, 22, h, (HMENU)ID_MAXMB, NULL, NULL);
+        SendMessageW(g_maxmb, WM_SETFONT, (WPARAM)g_font, TRUE);
+        b = CreateWindowW(L"STATIC", L"top", WS_CHILD | WS_VISIBLE,
+                          946, 14, 30, 20, h, NULL, NULL, NULL);
+        SendMessageW(b, WM_SETFONT, (WPARAM)g_font, TRUE);
+        g_top = CreateWindowW(L"EDIT", L"15", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER,
+                              976, 10, 40, 22, h, (HMENU)ID_TOP, NULL, NULL);
+        SendMessageW(g_top, WM_SETFONT, (WPARAM)g_font, TRUE);
 
         g_status = CreateWindowW(L"STATIC", L"Record a minute of idle, or open a trace.",
                                  WS_CHILD | WS_VISIBLE | SS_LEFT,
@@ -427,6 +595,13 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             MessageBoxW(h, text, L"CostTrace", MB_ICONERROR);
             return 0;
         }
+        if (g_job->kind == JOB_PROBE) {
+            wchar_t text[17000];
+            MultiByteToWideChar(CP_UTF8, 0, g_job->text, -1, text, 17000);
+            MessageBoxW(h, text, L"What is in this trace", MB_OK | MB_ICONINFORMATION);
+            set_status(L"Probed. Nothing was recorded or changed.");
+            return 0;
+        }
         if (g_job->kind == JOB_DIFF) {
             fill_diff(&g_job->a, &g_job->b);
             set_status(L"Compared. Sorted by the process that changed most.");
@@ -443,6 +618,15 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (g_thread && g_job && g_job->kind == JOB_RECORD) {
             if (MessageBoxW(h, L"A recording is still running. Stop it and quit?",
                             L"CostTrace", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+            /* Stop it here and wait for the recorder to finish its own stop and
+             * verification, so closing the window cannot leave a session behind. */
+            set_status(L"Stopping the recording...");
+            ct_record_cancel();
+            if (WaitForSingleObject(g_thread, 30000) != WAIT_OBJECT_0) {
+                MessageBoxW(h, L"The recorder did not finish in time. It will stop itself, "
+                               L"and `costtrace stop` clears anything left.",
+                            L"CostTrace", MB_ICONWARNING);
+            }
         }
         DestroyWindow(h);
         return 0;
@@ -453,17 +637,11 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-int ct_gui_main(void)
+static HWND gui_init_window(void)
 {
     WNDCLASSW wc;
-    MSG msg;
     INITCOMMONCONTROLSEX icc;
     HINSTANCE inst = GetModuleHandleW(NULL);
-    DWORD procs[4], n;
-
-    /* if we were started from Explorer, drop the console window it made for us */
-    n = GetConsoleProcessList(procs, 4);
-    if (n == 1) FreeConsole();
 
     g_font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
     icc.dwSize = sizeof(icc);
@@ -481,8 +659,20 @@ int ct_gui_main(void)
     RegisterClassW(&wc);
 
     g_main = CreateWindowW(L"CostTraceWindow", L"CostTrace", WS_OVERLAPPEDWINDOW,
-                           CW_USEDEFAULT, CW_USEDEFAULT, 980, 620, NULL, NULL, inst, NULL);
-    if (!g_main) return 1;
+                           CW_USEDEFAULT, CW_USEDEFAULT, 1024, 640, NULL, NULL, inst, NULL);
+    return g_main;
+}
+
+int ct_gui_main(void)
+{
+    MSG msg;
+    DWORD procs[4], n;
+
+    /* if we were started from Explorer, drop the console window it made for us */
+    n = GetConsoleProcessList(procs, 4);
+    if (n == 1) FreeConsole();
+
+    if (!gui_init_window()) return 1;
     ShowWindow(g_main, SW_SHOWNORMAL);
     UpdateWindow(g_main);
 
@@ -491,4 +681,34 @@ int ct_gui_main(void)
         DispatchMessageW(&msg);
     }
     return 0;
+}
+
+/* Used by the Windows test run: build the window, check the controls exist and
+ * that the About text is there, then close it. This is the only part of the
+ * window that can be proven without a person looking at it. */
+int ct_gui_selftest(void)
+{
+    static const int ids[] = {ID_RECORD, ID_SECONDS, ID_OPEN, ID_COMPARE, ID_CSV,
+                              ID_PROBE, ID_STOP, ID_MAXMB, ID_TOP, ID_LIST,
+                              ID_STATUS, ID_FOOTER};
+    int i, bad = 0;
+    const char *about;
+
+    if (!gui_init_window()) { printf("gui selftest: no window\n"); return 1; }
+    for (i = 0; i < (int)(sizeof(ids) / sizeof(ids[0])); i++) {
+        if (!GetDlgItem(g_main, ids[i])) {
+            printf("gui selftest: control %d missing\n", ids[i]);
+            bad++;
+        }
+    }
+    about = about_text();
+    if (!strstr(about, "CostTrace") || !strstr(about, "MIT")) {
+        printf("gui selftest: about text incomplete\n");
+        bad++;
+    }
+    printf("gui selftest: %s\n", bad ? "FAILED" : "window, controls and about text all present");
+    printf("--- about ---\n%s", about);
+    DestroyWindow(g_main);
+    g_main = NULL;
+    return bad ? 1 : 0;
 }

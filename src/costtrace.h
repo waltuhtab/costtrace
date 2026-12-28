@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-#define CT_VERSION_STR "0.1.8"
+#define CT_VERSION_STR "0.1.9"
 
 #define CT_MAX_NAME     64
 #define CT_MAX_SERVICES 200
@@ -213,6 +213,12 @@ int  ct_run_wpr(const wchar_t *args, int quiet, char *err, size_t errlen);
 int  ct_stop_session(char *err, size_t errlen);
 int  ct_watchdog_main(unsigned parent_pid, int seconds, unsigned max_mb, const wchar_t *etl);
 unsigned long long ct_file_bytes(const wchar_t *path);
+/* Ask a recording that is running in this process to stop, the same way Ctrl+C
+ * does. The window calls this when it is closing, so closing the window can
+ * never leave a trace session behind. */
+void ct_record_cancel(void);
+int  ct_gui_main(void);
+int  ct_gui_selftest(void);
 int  ct_is_elevated(void);
 
 #endif /* COSTTRACE_H */
