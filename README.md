@@ -116,10 +116,13 @@ with no size limit, so a killed recording kept growing until the disk filled.
 - Every report ends with a "what the events weigh" table: every event class in
   the file with its count and its bytes, next to the file size. That is how to
   find which class is expensive without guessing.
-- Reading a trace refuses anything over 2 GB unless `--force` is passed, and
-  refuses a trace whose events cover less than half of the session they came
-  from: a table from the remainder would be wrong in a way nobody could see.
-  The report always prints what the trace covers next to what the session lasted.
+- Reading a trace refuses anything over 2560 MB unless `--force` is passed, and
+  a recording shorter than the time asked for is reported as INCOMPLETE at the
+  top of the report, in the CSV and in the window, and the command exits nonzero.
+- A trace whose events cover less than half of the session they came from is
+  called out in the report: a table from the remainder would be wrong in a way
+  nobody could see. The report always prints what the trace covers next to what
+  the session lasted.
 
 Circular file mode was tried first and was wrong: the ring is bounded by the
 buffer pool, not by the file size, so a 256 MB file held only the last 3 seconds

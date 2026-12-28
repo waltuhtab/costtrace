@@ -100,6 +100,8 @@ typedef struct {
     size_t     nclasses;
     uint64_t   event_bytes;    /* total payload bytes read from the trace */
     uint64_t   file_bytes;     /* the file on disk */
+    int        status;         /* ct_rec_status, for a recording */
+    double     requested_sec;  /* the time that was asked for, 0 if unknown */
 
     uint64_t ev_total, ev_cswitch, ev_dpc, ev_isr, ev_proc, ev_thread, ev_image;
     uint64_t switches_unattributed;
@@ -156,6 +158,17 @@ void ct_diff_text(const ct_result *a, const ct_result *b,
                   const char *label_a, const char *label_b, int topn, ct_buf *out);
 void ct_diff_csv(const ct_result *a, const ct_result *b, ct_buf *out);
 
+/* How a recording ended. A recording shorter than the time asked for must never
+ * look like a success, so this travels with the result into every output. */
+typedef enum {
+    CT_REC_OK = 0,         /* the whole time asked for was recorded */
+    CT_REC_TRUNCATED = 1,  /* the session ended before its time, unexplained */
+    CT_REC_STOPPED = 2,    /* the user stopped it */
+    CT_REC_CAPPED = 3      /* the size cap stopped it */
+} ct_rec_status;
+
+const char *ct_rec_status_text(ct_rec_status s);
+
 /* Stopping a recording.
  *
  * This decision lives here, away from Windows, because it can then be run
@@ -199,6 +212,8 @@ const char *ct_stop_why(ct_stop d);
 void        ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s);
 
 /* Windows layer (etw.c, services.c). */
+/* Returns CT_REC_OK, CT_REC_TRUNCATED, CT_REC_STOPPED or CT_REC_CAPPED, or -1 on
+ * an error. Truncation is reported even when no file limit was asked for. */
 int  ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned file_limit_mb,
                     char *err, size_t errlen);
 /* The size Windows should be allowed to reserve for a recording of this length.
@@ -208,9 +223,8 @@ unsigned ct_file_limit_for(int seconds);
 /* EVENT_TRACE_PROPERTIES.BufferSize and the trace header's BufferSize are in
  * kilobytes; everything else in this program works in bytes. */
 unsigned ct_buffer_bytes(unsigned kb);
-/* 1 when the last recording stopped writing before its time was up, which means
- * Windows refused to extend the file. The caller records again without a limit. */
-int  ct_last_recording_stalled(void);
+/* How the last recording ended: a ct_rec_status value. */
+int  ct_last_recording_status(void);
 int  ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen);
 int  ct_probe_etl(const wchar_t *etl, ct_buf *out, char *err, size_t errlen);
 void ct_services_annotate(ct_result *r);

@@ -186,8 +186,16 @@ int main(void)
         ct_buf_init(&b);
         ct_stop_lines(&b, 10.3, &s);
         if (b.p) fputs(b.p, stdout);
-        CHECK(b.p && strstr(b.p, "the rest of the recording was quiet"),
+        CHECK(b.p && strstr(b.p, "the gap is unexplained"),
               "a trace whose last event is early must say so");
+        /* When the session itself died, say that instead of calling it a gap. */
+        s.was_running = 0;
+        s.span_s = 5.0;
+        ct_buf_init(&b);
+        ct_stop_lines(&b, 10.3, &s);
+        CHECK(b.p && strstr(b.p, "the session ended there and wrote nothing more"),
+              "a session that died must be reported as ended, not quiet");
+        ct_buf_free(&b);
         ct_buf_free(&b);
         printf("\n");
     }

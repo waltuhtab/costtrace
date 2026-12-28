@@ -734,7 +734,7 @@ static int g_last_stalled;
 
 /* Ask a recording in this process to stop, the same way Ctrl+C does. The window
  * calls this when it closes, so closing the window cannot leave a session. */
-int ct_last_recording_stalled(void)
+int ct_last_recording_status(void)
 {
     return g_last_stalled;
 }
@@ -795,6 +795,7 @@ typedef struct {
 
 static int session_query(session_state *st)
 {
+    memset(st, 0, sizeof(*st));
     /* QUERY wants room for the logger name after the fixed part. A stack-sized
      * buffer with no name space fails, which is how the "data written" line went
      * missing from 0.1.6: the query never answered, and the caller quietly had
@@ -830,8 +831,10 @@ static int etl_header(const wchar_t *path, session_state *st)
 {
     EVENT_TRACE_LOGFILEW lf;
     TRACEHANDLE th;
+    memset(st, 0, sizeof(*st));
     memset(&lf, 0, sizeof(lf));
-    lf.LoggerName = (LPWSTR)KERNEL_LOGGER_NAMEW;
+    /* Opening a file: the file name only. A logger name here asks Windows for a
+     * session, which is not what this is. */
     lf.LogFileName = (LPWSTR)path;
     lf.ProcessTraceMode = 0;
     th = OpenTraceW(&lf);
@@ -911,6 +914,7 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned fi
     ct_buf b;
     double fin_stall = 0.0;
     int fin_running = 1;
+    int rec_status = CT_REC_OK;
     session_state last;
     int have_last = 0;
     memset(&last, 0, sizeof(last));
@@ -1151,15 +1155,25 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned fi
     /* Short of the time asked for, with a file limit set: that is Windows
      * refusing to extend the file, and the caller should record again without a
      * limit rather than hand this back. */
-    g_last_stalled = (file_limit_mb > 0 &&
-                      (fin2.stall_s > 0.0 ||
-                       (fin2.span_s > 0.0 && fin2.span_s < (double)seconds - 2.0))) ? 1 : 0;
+    {
+        int status;
+        if (reason == 1 || reason == 3) status = CT_REC_STOPPED;
+        else if (reason == 4) status = CT_REC_CAPPED;
+        else if (!fin_running || (fin2.span_s > 0.0 && fin2.span_s < (double)seconds - 2.0))
+            status = CT_REC_TRUNCATED;
+        else status = CT_REC_OK;
+        g_last_stalled = status;
+        rec_status = status;
+    }
     ct_buf_init(&b);
     ct_stop_lines(&b, secs, &fin2);
     if (b.p) fputs(b.p, stdout);
     ct_buf_free(&b);
+    if (rec_status == CT_REC_TRUNCATED)
+        printf("  this recording is INCOMPLETE: %.1f s of the %d s asked for\n",
+               fin2.span_s, seconds);
     fflush(stdout);
-    return 0;
+    return rec_status;
 }
 
 /* ------------------------------------------------------------------ */

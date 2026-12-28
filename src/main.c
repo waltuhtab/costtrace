@@ -37,9 +37,9 @@ static const char *USAGE =
 "        opens; any argument keeps the command line behaviour above.\n"
 "\n"
 "Options: --max-mb N sets the size the recording may reach (8 to 2048 MB, default\n"
-"256; there is no unlimited setting), --file-limit N asks Windows to size the\n"
-"trace file itself (0, the default, leaves the size to Windows, because a file\n"
-"limit can make a recording stop early on some machines), --top N sets how many\n"
+"256; there is no unlimited setting), --file-limit N overrides the size Windows is\n"
+"asked to reserve for the file (the default is derived from the duration; 0 leaves\n"
+"it to Windows), --top N sets how many\n"
 "rows to show, --csv prints CSV, --force reads a trace larger than 2 GB.\n"
 "\n"
 "Ranked by CPU time in milliseconds, attributed from context switches, so the\n"
@@ -81,7 +81,8 @@ static int too_big(const wchar_t *etl, int force)
     return fail(msg);
 }
 
-static int analyze_and_print(const wchar_t *etl, int topn, int csv, const char *title, int force)
+static int analyze_and_print(const wchar_t *etl, int topn, int csv, const char *title, int force,
+                             int status, double requested)
 {
     ct_result r;
     char err[512];
@@ -89,6 +90,8 @@ static int analyze_and_print(const wchar_t *etl, int topn, int csv, const char *
 
     if (too_big(etl, force)) return 1;
     if (ct_analyze_etl(etl, &r, err, sizeof(err)) != 0) return fail(err);
+    r.status = status;
+    r.requested_sec = requested;
     ct_services_annotate(&r);
     ct_names_from_live(&r);
     ct_attribute_drivers(&r);
@@ -100,7 +103,8 @@ static int analyze_and_print(const wchar_t *etl, int topn, int csv, const char *
     if (b.p) say(b.p);
     ct_buf_free(&b);
     ct_result_free(&r);
-    return 0;
+    /* A recording shorter than the one asked for is a failure, not a result. */
+    return status == CT_REC_TRUNCATED ? 1 : 0;
 }
 
 int main(int argc, char **argv)
@@ -134,7 +138,16 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "clean")) {
         int days = 0;
         int n;
-        if (wargc > 2) days = _wtoi(wargv[2]);
+        if (wargc > 2) {
+            char a[32];
+            const char *p;
+            WideCharToMultiByte(CP_UTF8, 0, wargv[2], -1, a, sizeof(a), NULL, NULL);
+            for (p = a; *p; p++) {
+                if (*p < '0' || *p > '9')
+                    return fail("clean takes a number of days, or nothing for all of them");
+            }
+            days = _wtoi(wargv[2]);
+        }
         n = ct_clean_traces(days);
         if (n < 0) return fail("could not look in the trace folder");
         printf("deleted %d trace file%s.\n", n, n == 1 ? "" : "s");
@@ -206,13 +219,11 @@ int main(int argc, char **argv)
                             "  Open Command Prompt as administrator and run the same command again.");
             if (!out[0]) default_etl(out, 1024, L"idle");
             if (!file_limit_given) file_limit_mb = ct_file_limit_for(seconds);
-            if (ct_record_idle(out, seconds, max_mb, file_limit_mb, err, sizeof(err)) != 0) return fail(err);
-            if (ct_last_recording_stalled()) {
-                printf("\nthat recording stopped early because Windows would not extend the file,\n"
-                       "so it is being recorded again with no file limit; the file will be larger.\n\n");
-                if (ct_record_idle(out, seconds, max_mb, 0, err, sizeof(err)) != 0) return fail(err);
+            {
+                int st = ct_record_idle(out, seconds, max_mb, file_limit_mb, err, sizeof(err));
+                if (st < 0) return fail(err);
+                return analyze_and_print(out, topn, csv, "idle", force, st, (double)seconds);
             }
-            return analyze_and_print(out, topn, csv, "idle", force);
         }
 
         if (!strcmp(cmd, "probe")) {
@@ -231,7 +242,7 @@ int main(int argc, char **argv)
 
         if (!strcmp(cmd, "show")) {
             if (nfiles < 1) { say(USAGE); return 2; }
-            return analyze_and_print(files[0], topn, csv, "trace", force);
+            return analyze_and_print(files[0], topn, csv, "trace", force, CT_REC_OK, 0.0);
         }
 
         if (!strcmp(cmd, "boot-prep")) {
@@ -257,7 +268,7 @@ int main(int argc, char **argv)
             if (!ct_is_elevated())
                 return fail("saving the boot trace needs an administrator prompt.");
             if (ct_boot_stop(files[0], err, sizeof(err)) != 0) return fail(err);
-            return analyze_and_print(files[0], topn, csv, "boot", force);
+            return analyze_and_print(files[0], topn, csv, "boot", force, CT_REC_OK, 0.0);
         }
 
         if (!strcmp(cmd, "diff")) {

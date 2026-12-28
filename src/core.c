@@ -777,6 +777,19 @@ static void fmt_pct(char *out, size_t cap, double num, double den)
 /* report                                                             */
 /* ------------------------------------------------------------------ */
 
+/* The first thing in the report, before any numbers: whether the recording is
+ * the recording that was asked for. */
+static void append_status(const ct_result *r, ct_buf *out)
+{
+    if (r->status == CT_REC_OK) return;
+    if (r->requested_sec > 0.0)
+        ct_buf_addf(out, "%s: recorded %.1f s of %.0f s requested\n\n",
+                    ct_rec_status_text((ct_rec_status)r->status),
+                    ct_wall_ms(r) / 1000.0, r->requested_sec);
+    else
+        ct_buf_addf(out, "%s\n\n", ct_rec_status_text((ct_rec_status)r->status));
+}
+
 static void append_header(const ct_result *r, const char *title, ct_buf *out)
 {
     char a[64], b[64], c[64], d[64], e[64], f[64];
@@ -881,6 +894,7 @@ void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out
     char p1[24], p2[24], p3[24], p4[24];
     int shown = 0;
 
+    append_status(r, out);
     append_header(r, title, out);
     if (!r->have_cswitch) { append_check(r, out); return; }
 
@@ -1004,6 +1018,14 @@ void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out
 
 void ct_report_csv(const ct_result *r, ct_buf *out)
 {
+    if (r->status != CT_REC_OK) {
+        if (r->requested_sec > 0.0)
+            ct_buf_addf(out, "# %s: recorded %.1f s of %.0f s requested\n",
+                        ct_rec_status_text((ct_rec_status)r->status),
+                        ct_wall_ms(r) / 1000.0, r->requested_sec);
+        else
+            ct_buf_addf(out, "# %s\n", ct_rec_status_text((ct_rec_status)r->status));
+    }
     size_t i;
     double avail = ct_wall_ms(r) * (double)r->ncpu;
     double busy = ct_ms(r->total_cpu - r->idle_cpu, r->freq);
@@ -1228,7 +1250,7 @@ void ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s)
         if (s->span_s < elapsed_s - 2.0 && !s->was_running)
             ct_buf_addf(out, "; the session ended there and wrote nothing more\n");
         else if (s->span_s < elapsed_s - 0.5)
-            ct_buf_addf(out, "; the rest of the recording was quiet\n");
+            ct_buf_addf(out, "; events stop there and the gap is unexplained\n");
         else
             ct_buf_addf(out, "\n");
     }
@@ -1288,4 +1310,14 @@ unsigned ct_buffer_bytes(unsigned kb)
 {
     if (kb > (0xFFFFFFFFu / 1024u)) return 0xFFFFFFFFu;   /* never wrap */
     return kb * 1024u;
+}
+
+const char *ct_rec_status_text(ct_rec_status s)
+{
+    switch (s) {
+    case CT_REC_TRUNCATED: return "INCOMPLETE";
+    case CT_REC_STOPPED:   return "PARTIAL, stopped by hand";
+    case CT_REC_CAPPED:    return "PARTIAL, stopped at the size cap";
+    default:               return "COMPLETE";
+    }
 }

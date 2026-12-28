@@ -51,6 +51,8 @@ typedef struct {
     unsigned max_mb;
     unsigned file_limit_mb;
     int  topn;
+    int  status;
+    double requested;
     wchar_t path[1024];
     wchar_t path2[1024];
     int  ok;
@@ -367,11 +369,20 @@ static DWORD WINAPI worker(LPVOID param)
     gui_job *j = (gui_job *)param;
     switch (j->kind) {
     case JOB_RECORD:
-        j->ok = (ct_record_idle(j->path, j->seconds, j->max_mb, j->file_limit_mb,
-                               j->err, sizeof(j->err)) == 0) &&
-                (!ct_last_recording_stalled() ||
-                 ct_record_idle(j->path, j->seconds, j->max_mb, 0, j->err, sizeof(j->err)) == 0) &&
-                (ct_analyze_etl(j->path, &j->a, j->err, sizeof(j->err)) == 0);
+    {
+        /* One recording, never a second one: the status travels with the result. */
+        int st = ct_record_idle(j->path, j->seconds, j->max_mb, j->file_limit_mb,
+                                j->err, sizeof(j->err));
+        if (st < 0) {
+            j->ok = 0;
+        } else {
+            j->status = st;
+            j->requested = (double)j->seconds;
+            j->ok = (ct_analyze_etl(j->path, &j->a, j->err, sizeof(j->err)) == 0);
+            j->a.status = st;
+            j->a.requested_sec = j->requested;
+        }
+    }
         break;
     case JOB_SHOW:
         j->ok = ct_analyze_etl(j->path, &j->a, j->err, sizeof(j->err)) == 0;
@@ -749,6 +760,15 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             MessageBoxW(h, text, L"What is in this trace", MB_OK | MB_ICONINFORMATION);
             set_status(L"Probed. Nothing was recorded or changed.");
             return 0;
+        }
+        if (g_job->kind == JOB_RECORD && g_job->status != CT_REC_OK) {
+            wchar_t text[400];
+            _snwprintf(text, 400, L"%hs: recorded %.1f s of the %d s asked for.",
+                       ct_rec_status_text((ct_rec_status)g_job->status),
+                       ct_wall_ms(&g_job->a) / 1000.0, (int)g_job->requested);
+            MessageBoxW(h, text, L"CostTrace",
+                        g_job->status == CT_REC_TRUNCATED ? MB_ICONERROR : MB_ICONWARNING);
+            set_status(text);
         }
         if (g_job->kind == JOB_DIFF) {
             fill_diff(&g_job->a, &g_job->b);
