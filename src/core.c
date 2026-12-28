@@ -1207,6 +1207,11 @@ void ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s)
         ct_buf_addf(out, "  data written: not reported by Windows for the kernel logger;\n"
                          "  the report below weighs the events themselves\n");
     }
+    if (s->allocated_bytes && s->allocated_bytes < s->file_bytes / 2) {
+        ct_buf_addf(out, "  the file occupies %.1f MB of disk, not the %.1f MB it claims\n",
+                    (double)s->allocated_bytes / (1024.0 * 1024.0),
+                    (double)s->file_bytes / (1024.0 * 1024.0));
+    }
     ct_buf_addf(out, "  file on disk: %.1f MB%s\n", (double)s->file_bytes / (1024.0 * 1024.0),
                 (!s->have_data || s->file_bytes > s->data_bytes * 2)
                     ? "  (space the trace reserved, not the size of the data)"
@@ -1220,7 +1225,9 @@ void ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s)
     if (s->span_s > 0.0) {
         ct_buf_addf(out, "  the last event in the file is at %.1f s of the %.1f s recorded",
                     s->span_s, elapsed_s);
-        if (s->span_s < elapsed_s - 0.5)
+        if (s->span_s < elapsed_s - 2.0 && !s->was_running)
+            ct_buf_addf(out, "; the session ended there and wrote nothing more\n");
+        else if (s->span_s < elapsed_s - 0.5)
             ct_buf_addf(out, "; the rest of the recording was quiet\n");
         else
             ct_buf_addf(out, "\n");
@@ -1262,12 +1269,16 @@ void ct_classes_set(ct_result *r, const ct_class *in, size_t n)
  * still bounded, because a recording that asks for more than it can write stops
  * early on some machines: 21 MB per second of recording stopped a 12 s run at
  * 8 s, while 40 MB per second did not. 32 MB per second sits above the data by
- * a factor of hundreds and below the reservation Windows would pick. */
+ * a factor of hundreds and below the reservation Windows would pick.
+ *
+ * Eight megabytes a second rather than thirty two: a minute now reserves 544 MB
+ * instead of 1984 MB. A recording that still stops early is recorded again with
+ * no limit at all, which is the path that cannot be cut short. */
 unsigned ct_file_limit_for(int seconds)
 {
     unsigned long long mb;
     if (seconds < 1) seconds = 1;
-    mb = 64ULL + (unsigned long long)seconds * 32ULL;
+    mb = 64ULL + (unsigned long long)seconds * 8ULL;
     if (mb > 2048ULL) mb = 2048ULL;
     if (mb < 64ULL) mb = 64ULL;
     return (unsigned)mb;

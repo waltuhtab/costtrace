@@ -1051,6 +1051,15 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned fi
                 fin.buffer_size = ss.buffer_size;
                 fin.data_bytes = (unsigned long long)ss.buffers_written * ss.buffer_size;
             }
+        } else if (!stall_reported && (GetTickCount() - last_change) > 5000) {
+            /* The session stopped answering the query, which means it has ended.
+             * Before this, a session that died mid-recording looked like a quiet
+             * stretch: nothing was counted, so nothing was reported. */
+            stall_reported = 1;
+            fin_stall = (double)(GetTickCount() - t0) / 1000.0;
+            printf("  warning: the trace session has stopped answering; it ended at about %.1f s\n",
+                   fin_stall);
+            fflush(stdout);
         }
         d = ct_stop_decide((double)(GetTickCount() - t0) / 1000.0, &fin);
         if (d != CT_GO) {
@@ -1097,6 +1106,12 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned fi
     fin2.seconds = seconds;
     fin2.cap_mb = max_mb;
     fin2.file_bytes = bytes;
+    {
+        DWORD hi = 0;
+        DWORD lo = GetCompressedFileSizeW(etl, &hi);
+        if (lo != INVALID_FILE_SIZE || hi != 0)
+            fin2.allocated_bytes = ((unsigned long long)hi << 32) | lo;
+    }
     fin2.signalled = (reason == 1 || reason == 3);
     fin2.watchdog = (reason == 2);
     fin2.stall_s = fin_stall;
@@ -1126,7 +1141,12 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned fi
         }
     }
     printf("stopped after %.1f s: %ls\n", secs, etl);
-    g_last_stalled = (fin2.stall_s > 0.0 && file_limit_mb > 0) ? 1 : 0;
+    /* Short of the time asked for, with a file limit set: that is Windows
+     * refusing to extend the file, and the caller should record again without a
+     * limit rather than hand this back. */
+    g_last_stalled = (file_limit_mb > 0 &&
+                      (fin2.stall_s > 0.0 ||
+                       (fin2.span_s > 0.0 && fin2.span_s < (double)seconds - 2.0))) ? 1 : 0;
     ct_buf_init(&b);
     ct_stop_lines(&b, secs, &fin2);
     if (b.p) fputs(b.p, stdout);

@@ -91,6 +91,11 @@ jobs:
           type traces\log-d.txt
           echo ---- show D ----
           build\costtrace.exe show traces\d.etl >> traces\log-d.txt 2>&1
+          echo ==== E: 30 s under load, to raise the event rate ====
+          start /b powershell -NoProfile -Command "for($i=0;$i -lt 3;$i++){ Start-Process -FilePath powershell -ArgumentList '-NoProfile','-Command','while($true){}' -WindowStyle Hidden }" > nul 2>&1
+          build\costtrace.exe idle 30 -o traces\e.etl > traces\log-e.txt 2>&1
+          type traces\log-e.txt
+          taskkill /f /im powershell.exe > nul 2>&1
           echo ==== probe A ====
           build\costtrace.exe probe traces\a.etl >> traces\log-a.txt 2>&1
           echo ==== show A ====
@@ -133,6 +138,15 @@ jobs:
           if ($sd -lt 55.0) { $fail += "a one minute recording only wrote events for $sd s" }
           if ($d -match 'is larger than any recording') { $fail += "the tool refused the trace it had just recorded" }
           if ($d -notmatch 'Accounted for') { $fail += "the minute-long trace could not be read back" }
+
+          $e = Get-Content traces\log-e.txt -Raw
+          if ($e -match 'the last event in the file is at ([0-9.]+) s of the ([0-9.]+) s recorded') {
+            Write-Host "run E (30 s under load): last event at $([double]$matches[1]) s"
+          }
+          if ($e -match 'Events ([0-9,]+)') { Write-Host "run E events: $($matches[1])" }
+          if ($e -match 'the file occupies ([0-9.,]+) MB of disk, not the ([0-9.,]+) MB it claims') {
+            Write-Host "::notice::the trace file occupies $($matches[1]) MB of disk for a claimed $($matches[2]) MB"
+          }
 
           if ($sa -lt 10.0) { $fail += "run A only wrote events for $sa s of a 12 s recording" }
           if ($pa -lt 97.0) { $fail += "run A accounting is $pa%, under 97" }

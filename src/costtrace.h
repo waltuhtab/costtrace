@@ -175,6 +175,7 @@ typedef struct {
     uint64_t file_bytes;     /* the file on disk, for reporting only */
     uint64_t events_lost, buffers_lost;
     double   span_s;         /* how much of it the trace itself covers */
+    uint64_t allocated_bytes; /* what the file actually occupies on disk */
     double   stall_s;        /* when the session stopped writing, 0 if never */
     int      was_running;    /* the session was still alive when the stop was asked */
     int      signalled;      /* Ctrl+C or the window closed */
