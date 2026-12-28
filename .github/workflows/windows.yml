@@ -77,7 +77,7 @@ jobs:
           else { $fail += "run A has no line saying where the last event falls" }
 
           $pa = -1.0
-          if ($a -match 'Accounted for [0-9,]+ ms of [0-9,]+ ms available \(([0-9.]+)%\)') { $pa = [double]$matches[1] }
+          if ($a -match 'Accounted for [0-9,.]+ ms of [0-9,.]+ ms available \(([0-9.]+)%\)') { $pa = [double]$matches[1] }
           else { $fail += "run A has no accounting line" }
 
           Write-Host "run A: last event at $sa s, accounted $pa%"
@@ -90,7 +90,7 @@ jobs:
           if ($pa -gt 103.0) { $fail += "run A accounting is $pa%, over 103" }
           if ($a -notmatch 'What the events weigh') { $fail += "run A has no per-class table" }
           if ($a -notmatch 'CPU time by process') { $fail += "run A has no process table" }
-          if ($a -notmatch 'buffers written: [0-9]+, events lost: [0-9]+, buffers lost: [0-9]+') { $fail += "run A has no buffer line" }
+          if ($a -notmatch 'buffers written: [0-9,]+, events lost: [0-9,]+, buffers lost: [0-9,]+') { $fail += "run A has no buffer line" }
 
           if ($fail.Count -gt 0) {
             foreach ($f in $fail) { Write-Host "::error::$f" }
