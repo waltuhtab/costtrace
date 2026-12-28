@@ -45,7 +45,7 @@ jobs:
           call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat"
           build.bat test
 
-      - name: The window: build it, start it with no arguments, and read its About text
+      - name: The window builds, starts with no arguments, and has its About text
         shell: pwsh
         run: |
           if (-not (Test-Path traces)) { New-Item -ItemType Directory traces | Out-Null }
