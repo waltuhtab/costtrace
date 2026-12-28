@@ -153,7 +153,10 @@ jobs:
           if ($pa -gt 103.0) { $fail += "run A accounting is $pa%, over 103" }
           if ($a -notmatch 'What the events weigh') { $fail += "run A has no per-class table" }
           if ($a -notmatch 'CPU time by process') { $fail += "run A has no process table" }
-          if ($a -notmatch 'buffers written: [0-9,]+, events lost: [0-9,]+, buffers lost: [0-9,]+') { $fail += "run A has no buffer line" }
+          if ($a -notmatch 'buffer bytes: [0-9.,]+ MB in [0-9,]+ buffers of [0-9]+ KB') { $fail += "run A has no buffer line" }
+          if ($a -match 'buffers of 1[0-9]{4,} KB') { $fail += "the buffers are still being asked for in megabytes" }
+          if ($a -match 'events lost: [1-9]') { $fail += "run A lost events" }
+          if ($a -match 'file on disk: ([0-9.,]+) MB' -and [double]($matches[1] -replace ',','') -gt 200.0) { $fail += "run A still made a $($matches[1]) MB file for a 12 s recording" }
 
           if ($fail.Count -gt 0) {
             foreach ($f in $fail) { Write-Host "::error::$f" }
