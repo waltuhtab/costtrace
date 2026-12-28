@@ -175,6 +175,8 @@ typedef struct {
     uint64_t file_bytes;     /* the file on disk, for reporting only */
     uint64_t events_lost, buffers_lost;
     double   span_s;         /* how much of it the trace itself covers */
+    double   stall_s;        /* when the session stopped writing, 0 if never */
+    int      was_running;    /* the session was still alive when the stop was asked */
     int      signalled;      /* Ctrl+C or the window closed */
     int      watchdog;       /* the deadline thread gave up on us */
 } ct_stop_state;
@@ -196,7 +198,8 @@ const char *ct_stop_why(ct_stop d);
 void        ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s);
 
 /* Windows layer (etw.c, services.c). */
-int  ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, size_t errlen);
+int  ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned file_limit_mb,
+                    char *err, size_t errlen);
 int  ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen);
 int  ct_probe_etl(const wchar_t *etl, ct_buf *out, char *err, size_t errlen);
 void ct_services_annotate(ct_result *r);

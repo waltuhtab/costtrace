@@ -699,7 +699,7 @@ int ct_stop_session(char *err, size_t errlen)
 /* ------------------------------------------------------------------ */
 
 static PEVENT_TRACE_PROPERTIES props_alloc(const wchar_t *name, const wchar_t *file,
-                                           unsigned max_mb, size_t *out_size)
+                                           unsigned file_limit_mb, size_t *out_size)
 {
     size_t namelen = (wcslen(name) + 1) * sizeof(wchar_t);
     size_t filelen = file ? (wcslen(file) + 1) * sizeof(wchar_t) : 0;
@@ -709,11 +709,12 @@ static PEVENT_TRACE_PROPERTIES props_alloc(const wchar_t *name, const wchar_t *f
     p->Wnode.BufferSize = (ULONG)total;
     p->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
     p->Wnode.ClientContext = 1;                 /* QPC timestamps */
-    /* The ceiling belongs to Windows: in sequential mode the session stops when
-     * the file reaches MaximumFileSize, and that holds even if this process dies.
-     * Left at zero, Windows picked 368 MB for a 10 s recording of 4 MB of events,
-     * so the file was always going to be larger than the cap the user asked for. */
-    p->MaximumFileSize = max_mb;
+    /* A limit of zero leaves the size to Windows, which reserves a file of its own
+     * choosing (320 to 368 MB on the machines seen so far). A limit makes the file
+     * exactly that size. Either way the file is a reservation, not the data, and in
+     * sequential mode Windows may stop writing when it decides the file is full,
+     * so this is a switch the caller sets on purpose. */
+    p->MaximumFileSize = file_limit_mb;
     p->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
     p->LogFileNameOffset = file ? (ULONG)(sizeof(EVENT_TRACE_PROPERTIES) + namelen) : 0;
     memcpy((char *)p + p->LoggerNameOffset, name, namelen);
@@ -878,7 +879,8 @@ static int start_watchdog(int seconds, unsigned max_mb, const wchar_t *etl)
     return 0;
 }
 
-int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, size_t errlen)
+int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned file_limit_mb,
+                   char *err, size_t errlen)
 {
     PEVENT_TRACE_PROPERTIES props;
     size_t size = 0;
@@ -892,6 +894,8 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     unsigned long long bytes;
     ct_stop_state fin2;
     ct_buf b;
+    double fin_stall = 0.0;
+    int fin_running = 1;
     session_state last;
     int have_last = 0;
     memset(&last, 0, sizeof(last));
@@ -909,7 +913,7 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
                    asked, max_mb, CT_MIN_MAX_MB, CT_MAX_MAX_MB);
         }
     }
-    props = props_alloc(KERNEL_LOGGER_NAMEW, etl, max_mb, &size);
+    props = props_alloc(KERNEL_LOGGER_NAMEW, etl, file_limit_mb, &size);
     if (!props) { set_err(err, errlen, "out of memory"); return -1; }
 
     /* Sequential mode, so the file holds every event and the size is the real
@@ -943,6 +947,8 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
 
     printf("recording %d s of idle into %ls\n", seconds, etl);
     printf("  tracing: process, thread, context switches, image load, DPC, interrupt\n");
+    printf("  file limit: %u MB%s\n", file_limit_mb,
+           file_limit_mb ? "" : " (none asked for; Windows picks the file size)");
     printf("  stops at %d s, or when the data reaches the %u MB cap, whichever comes first\n",
            seconds, max_mb);
     printf("  press Ctrl+C to stop early\n");
@@ -992,6 +998,10 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     start_watchdog(seconds, max_mb, etl);
     SetConsoleCtrlHandler(on_ctrl, TRUE);
 
+    {
+    DWORD last_change = GetTickCount();
+    ULONG last_bw = 0;
+    int stall_reported = 0;
     for (;;) {
         session_state ss;
         ct_stop_state fin;
@@ -1005,6 +1015,19 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
         if (session_query(&ss) == 0) {
             last = ss;
             have_last = 1;
+            /* If Windows stops handing buffers to the file, the recording is over
+             * whatever the clock says. Say so when it happens, not a minute later. */
+            if (ss.buffers_written != last_bw) {
+                last_bw = ss.buffers_written;
+                last_change = GetTickCount();
+            } else if (!stall_reported && (GetTickCount() - last_change) > 5000) {
+                stall_reported = 1;
+                fin_stall = (double)(GetTickCount() - t0) / 1000.0;
+                printf("  warning: no buffer written for %lu s (written %lu, lost %lu)\n",
+                       (unsigned long)((GetTickCount() - last_change) / 1000),
+                       (unsigned long)ss.buffers_written, (unsigned long)ss.log_buffers_lost);
+                fflush(stdout);
+            }
             fin.buffers_written = ss.buffers_written;
             fin.events_lost = ss.events_lost;
             fin.buffers_lost = ss.log_buffers_lost;
@@ -1024,11 +1047,13 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
         }
         Sleep(200);
     }
+    }
     SetConsoleCtrlHandler(on_ctrl, FALSE);
     if (InterlockedExchange(&st.done, 1) == 0) InterlockedExchange(&st.reason, 0);
     if (wd) { WaitForSingleObject(wd, 3000); CloseHandle(wd); }
 
     /* stop it, then make Windows confirm that it is really gone */
+    fin_running = kernel_session_running();
     stop_kernel_session();
     {
         int tries = 0;
@@ -1059,6 +1084,8 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, char *err, 
     fin2.file_bytes = bytes;
     fin2.signalled = (reason == 1 || reason == 3);
     fin2.watchdog = (reason == 2);
+    fin2.stall_s = fin_stall;
+    fin2.was_running = fin_running;
     {
         session_state hdr;
         int got = have_last ? 1 : (etl_header(etl, &hdr) == 0);

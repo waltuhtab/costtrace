@@ -137,6 +137,7 @@ int main(int argc, char **argv)
     {
         int topn = 15, csv = 0, seconds = 60, force = 0;
         unsigned max_mb = 0;
+        unsigned file_limit_mb = 0;
         const wchar_t *files[3] = {0, 0, 0};
         int nfiles = 0;
         wchar_t out[1024];
@@ -153,6 +154,9 @@ int main(int argc, char **argv)
             } else if (!strcmp(a, "--max-mb") && i + 1 < wargc) {
                 int v = _wtoi(wargv[++i]);
                 max_mb = v > 0 ? (unsigned)v : 0;
+            } else if (!strcmp(a, "--file-limit") && i + 1 < wargc) {
+                int v = _wtoi(wargv[++i]);
+                file_limit_mb = v > 0 ? (unsigned)v : 0;
             } else if (!strcmp(a, "--force")) {
                 force = 1;
             } else if ((!strcmp(a, "-o") || !strcmp(a, "--out")) && i + 1 < wargc) {
@@ -173,7 +177,7 @@ int main(int argc, char **argv)
                 return fail("recording needs an administrator prompt.\n"
                             "  Open Command Prompt as administrator and run the same command again.");
             if (!out[0]) default_etl(out, 1024, L"idle");
-            if (ct_record_idle(out, seconds, max_mb, err, sizeof(err)) != 0) return fail(err);
+            if (ct_record_idle(out, seconds, max_mb, file_limit_mb, err, sizeof(err)) != 0) return fail(err);
             return analyze_and_print(out, topn, csv, "idle", force);
         }
 

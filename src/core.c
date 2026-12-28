@@ -1212,6 +1212,11 @@ void ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s)
                     ? "  (space the trace reserved, not the size of the data)"
                     : "");
     ct_buf_addf(out, "  stopped because %s\n", ct_stop_why(d));
+    if (s->stall_s > 0.0)
+        ct_buf_addf(out, "  the session stopped writing at %.1f s: nothing reached the file after that\n",
+                    s->stall_s);
+    if (!s->was_running)
+        ct_buf_addf(out, "  the session had already ended on its own before the stop was asked for\n");
     if (s->span_s > 0.0) {
         ct_buf_addf(out, "  the last event in the file is at %.1f s of the %.1f s recorded",
                     s->span_s, elapsed_s);
