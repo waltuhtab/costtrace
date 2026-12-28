@@ -1192,20 +1192,20 @@ void ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s)
     if (s->have_data) {
         double mb = (double)s->data_bytes / (1024.0 * 1024.0);
         unsigned long long nbuf = s->buffer_size ? s->data_bytes / s->buffer_size : 0;
-        ct_buf_addf(out, "  data written: %.1f MB in %llu buffers of %u KB (%.2f MB/s), cap %u MB\n",
+        /* Buffers carry whatever padding they have, so this is the bytes the
+         * session flushed, not the bytes the events weigh: the report below is
+         * that second number, and the two are not the same thing. */
+        ct_buf_addf(out, "  buffer bytes: %.1f MB in %llu buffers of %u KB (%.2f MB/s), cap %u MB\n",
                     mb, nbuf, (unsigned)(s->buffer_size / 1024),
                     elapsed_s > 0 ? mb / elapsed_s : 0.0, s->cap_mb);
         ct_buf_addf(out, "  events lost: %llu, buffers lost: %llu\n",
                     (unsigned long long)s->events_lost, (unsigned long long)s->buffers_lost);
     } else {
-        /* Windows does not report the buffer size of the kernel logger, so the
-         * byte count cannot be derived here. The counters still come through,
-         * and the report weighs the events themselves, which is the real number. */
+        /* No usable buffer size came back, so there is no byte figure to give. */
         ct_buf_addf(out, "  buffers written: %llu, events lost: %llu, buffers lost: %llu\n",
                     (unsigned long long)s->buffers_written,
                     (unsigned long long)s->events_lost, (unsigned long long)s->buffers_lost);
-        ct_buf_addf(out, "  data written: not reported by Windows for the kernel logger;\n"
-                         "  the report below weighs the events themselves\n");
+        ct_buf_addf(out, "  buffer bytes: unknown, the session did not report a buffer size\n");
     }
     if (s->allocated_bytes && s->allocated_bytes < s->file_bytes / 2) {
         ct_buf_addf(out, "  the file occupies %.1f MB of disk, not the %.1f MB it claims\n",
@@ -1282,4 +1282,10 @@ unsigned ct_file_limit_for(int seconds)
     if (mb > 2048ULL) mb = 2048ULL;
     if (mb < 64ULL) mb = 64ULL;
     return (unsigned)mb;
+}
+
+unsigned ct_buffer_bytes(unsigned kb)
+{
+    if (kb > (0xFFFFFFFFu / 1024u)) return 0xFFFFFFFFu;   /* never wrap */
+    return kb * 1024u;
 }

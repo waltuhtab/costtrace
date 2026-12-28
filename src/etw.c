@@ -809,7 +809,7 @@ static int session_query(session_state *st)
     p->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
     rc = ControlTraceW(0, KERNEL_LOGGER_NAMEW, p, EVENT_TRACE_CONTROL_QUERY);
     if (rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA) { free(p); return -1; }
-    st->buffer_size = p->BufferSize;
+    st->buffer_size = ct_buffer_bytes(p->BufferSize);   /* the query answers in KB */
     st->min_buffers = p->MinimumBuffers;
     st->max_buffers = p->MaximumBuffers;
     st->maximum_file_size = p->MaximumFileSize;
@@ -836,7 +836,7 @@ static int etl_header(const wchar_t *path, session_state *st)
     lf.ProcessTraceMode = 0;
     th = OpenTraceW(&lf);
     if (th == INVALID_PROCESSTRACE_HANDLE) return -1;
-    st->buffer_size = lf.LogfileHeader.BufferSize;
+    st->buffer_size = ct_buffer_bytes(lf.LogfileHeader.BufferSize);   /* KB in the header too */
     st->buffers_written = lf.LogfileHeader.BuffersWritten;
     st->events_lost = lf.LogfileHeader.EventsLost;
     st->log_buffers_lost = lf.LogfileHeader.BuffersLost;
@@ -940,9 +940,16 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned fi
     props->EnableFlags = EVENT_TRACE_FLAG_PROCESS | EVENT_TRACE_FLAG_THREAD |
                          EVENT_TRACE_FLAG_CSWITCH | EVENT_TRACE_FLAG_IMAGE_LOAD |
                          EVENT_TRACE_FLAG_DPC | EVENT_TRACE_FLAG_INTERRUPT;
-    props->BufferSize = 64 * 1024;
-    props->MinimumBuffers = 8;
-    props->MaximumBuffers = 64;
+    /* BufferSize is in KILOBYTES, not bytes. It was set to 64 * 1024 here, which
+     * asks for 64 MB per buffer; Windows caps a buffer at 16 MB, so every flush
+     * wrote a nearly empty 16 MB buffer, the file filled with padding, and the
+     * session ended when the file reached its limit. That is the whole story
+     * behind the 4.3 s stops, the 320 MB and 3920 MB files, and the events
+     * weighing a fraction of the file. 64 means 64 KB. */
+    props->BufferSize = 64;
+    /* More, smaller buffers, so a burst of events does not exhaust the pool. */
+    props->MinimumBuffers = 64;
+    props->MaximumBuffers = 256;
     props->FlushTimer = 1;
 
     rc = StartTraceW(&session, KERNEL_LOGGER_NAMEW, props);

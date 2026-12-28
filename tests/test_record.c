@@ -223,6 +223,19 @@ int main(void)
         printf("\n");
     }
 
+    /* The buffer size unit. EVENT_TRACE_PROPERTIES.BufferSize is kilobytes; this
+     * program works in bytes everywhere else. Asking for 64 * 1024 there asked
+     * for 64 MB per buffer, which is what filled every trace file with padding. */
+    {
+        CHECK(ct_buffer_bytes(64) == 64u * 1024u, "64 KB is 65536 bytes, got %u", ct_buffer_bytes(64));
+        CHECK(ct_buffer_bytes(1) == 1024u, "1 KB is 1024 bytes");
+        CHECK(ct_buffer_bytes(16384) == 16u * 1024u * 1024u, "16 MB is 16777216 bytes");
+        CHECK(ct_buffer_bytes(0) == 0u, "no size, no bytes");
+        CHECK(ct_buffer_bytes(0xFFFFFFFFu) == 0xFFFFFFFFu, "an absurd value saturates instead of wrapping");
+        printf("== buffer size units\n");
+        printf("  64 KB -> %u bytes, 16 MB -> %u bytes\n\n", ct_buffer_bytes(64), ct_buffer_bytes(16384));
+    }
+
     class_table();
 
     if (failures) { printf("\n%d check(s) failed\n", failures); return 1; }

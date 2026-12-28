@@ -205,6 +205,9 @@ int  ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned f
  * Left to itself, Windows reserved 3920 MB for a one minute idle trace, because
  * it sizes the file from the event rate rather than from the data. */
 unsigned ct_file_limit_for(int seconds);
+/* EVENT_TRACE_PROPERTIES.BufferSize and the trace header's BufferSize are in
+ * kilobytes; everything else in this program works in bytes. */
+unsigned ct_buffer_bytes(unsigned kb);
 /* 1 when the last recording stopped writing before its time was up, which means
  * Windows refused to extend the file. The caller records again without a limit. */
 int  ct_last_recording_stalled(void);
