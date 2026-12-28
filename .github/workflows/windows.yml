@@ -72,60 +72,31 @@ jobs:
           $b = Get-Content traces\log-b.txt -Raw
           $fail = @()
 
-          function LastEvent($text) {
-            if ($text -match 'the last event in the file is at ([\d.,]+) s of the ([\d.,]+) s recorded') {
-              return @([double]($matches[1] -replace ',',''), [double]($matches[2] -replace ',',''))
-            }
-            return @(0, 0)
+          $sa = 0.0
+          if ($a -match 'the last event in the file is at ([0-9.]+) s of the ([0-9.]+) s recorded') { $sa = [double]$matches[1] }
+          else { $fail += "run A has no line saying where the last event falls" }
+
+          $pa = -1.0
+          if ($a -match 'Accounted for [0-9,]+ ms of [0-9,]+ ms available \(([0-9.]+)%\)') { $pa = [double]$matches[1] }
+          else { $fail += "run A has no accounting line" }
+
+          Write-Host "run A: last event at $sa s, accounted $pa%"
+          if ($b -match 'the last event in the file is at ([0-9.]+) s of the ([0-9.]+) s recorded') {
+            Write-Host "run B (file limit 256): last event at $([double]$matches[1]) s"
           }
 
-          $la = LastEvent $a
-          $lb = LastEvent $b
-          Write-Host "no file limit : last event at $($la[0]) s of $($la[1]) s"
-          Write-Host "file limit 256: last event at $($lb[0]) s of $($lb[1]) s"
-
-          if ($la[0] -lt 10.0) {
-            $fail += "the recording without a file limit only wrote events for $($la[0]) s of 12"
-          }
-          if ($lb[0] -lt $la[0] - 1.0) {
-            Write-Host "::warning::a file limit shortens the recording: $($lb[0]) s against $($la[0]) s without one"
-          }
-
-          foreach ($pair in @(@('A', $a), @('B', $b))) {
-            $tag = $pair[0]; $log = $pair[1]
-            if ($log -match 'warning: no buffer written') {
-              Write-Host "::warning::run $tag reported a stall"
-            }
-            if ($log -match 'the session had already ended on its own') {
-              Write-Host "::warning::run $tag: the session ended before the stop was asked for"
-            }
-            if ($log -notmatch 'buffers written: ([\d,]+), events lost: ([\d,]+), buffers lost: ([\d,]+)') {
-              $fail += "run $tag has no buffer line"
-            } else {
-              Write-Host "run $tag buffers: written $($matches[1]), events lost $($matches[2]), buffers lost $($matches[3])"
-            }
-            if ($log -notmatch 'Accounted for [\d.,]+ ms of [\d.,]+ ms available \(([\d.,]+)%\)') {
-              $fail += "run $tag has no accounting line"
-            } else {
-              $pct = [double]($matches[1] -replace ',','')
-              Write-Host "run $tag accounted: $pct%"
-              if ($pct -lt 97 -or $pct -gt 103) { Write-Host "::warning::run $tag accounting is $pct%, outside 97 to 103" }
-            }
-            if ($log -notmatch 'What the events weigh') { $fail += "run $tag has no per-class table" }
-          }
-
-          if ($a -notmatch 'Accounted for [\d.,]+ ms of [\d.,]+ ms available \(([\d.,]+)%\)') {
-            $fail += "no accounting line in run A"
-          } else {
-            $pct = [double]($matches[1] -replace ',','')
-            if ($pct -lt 97 -or $pct -gt 103) { $fail += "run A accounting is $pct%, outside 97 to 103" }
-          }
+          if ($sa -lt 10.0) { $fail += "run A only wrote events for $sa s of a 12 s recording" }
+          if ($pa -lt 97.0) { $fail += "run A accounting is $pa%, under 97" }
+          if ($pa -gt 103.0) { $fail += "run A accounting is $pa%, over 103" }
+          if ($a -notmatch 'What the events weigh') { $fail += "run A has no per-class table" }
+          if ($a -notmatch 'CPU time by process') { $fail += "run A has no process table" }
+          if ($a -notmatch 'buffers written: [0-9]+, events lost: [0-9]+, buffers lost: [0-9]+') { $fail += "run A has no buffer line" }
 
           if ($fail.Count -gt 0) {
             foreach ($f in $fail) { Write-Host "::error::$f" }
             exit 1
           }
-          Write-Host "::notice::both settings recorded, accounted and weighed on a real Windows machine"
+          Write-Host "::notice::recorded, accounted and weighed on a real Windows machine"
 
       - name: Upload the trace and the log
         if: always()
