@@ -991,8 +991,8 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned fi
         session_state ss;
         if (session_query(&ss) == 0) {
             if (ss.buffer_size)
-                printf("  session: flags 0x%lx, %lu KB buffers, %lu min / %lu max, mode 0x%lx, "
-                       "flush %lu s, file limit %lu MB\n",
+                printf("  session: flags 0x%lx, Windows reports %lu KB buffers, %lu min / %lu max, "
+                       "mode 0x%lx, flush %lu s, file limit %lu MB\n",
                        (unsigned long)ss.enable_flags, (unsigned long)(ss.buffer_size / 1024),
                        (unsigned long)ss.min_buffers, (unsigned long)ss.max_buffers,
                        (unsigned long)ss.log_file_mode, (unsigned long)ss.flush_timer,

@@ -1220,8 +1220,9 @@ void ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s)
         /* Buffers carry whatever padding they have, so this is the bytes the
          * session flushed, not the bytes the events weigh: the report below is
          * that second number, and the two are not the same thing. */
-        ct_buf_addf(out, "  buffer bytes: %.1f MB in %llu buffers of %u KB (%.2f MB/s), cap %u MB\n",
-                    mb, nbuf, (unsigned)(s->buffer_size / 1024),
+        ct_buf_addf(out, "  buffer bytes: %.1f MB in %llu buffers of %.0f KB "
+                         "(the size Windows reports, not the one requested), %.2f MB/s, cap %u MB\n",
+                    mb, nbuf, (double)s->buffer_size / 1024.0,
                     elapsed_s > 0 ? mb / elapsed_s : 0.0, s->cap_mb);
         ct_buf_addf(out, "  events lost: %llu, buffers lost: %llu\n",
                     (unsigned long long)s->events_lost, (unsigned long long)s->buffers_lost);
@@ -1245,7 +1246,10 @@ void ct_stop_lines(ct_buf *out, double elapsed_s, const ct_stop_state *s)
     if (s->stall_s > 0.0)
         ct_buf_addf(out, "  the session stopped writing at %.1f s: nothing reached the file after that\n",
                     s->stall_s);
-    if (!s->was_running)
+    /* Only worth saying when the recording is actually short. On a complete run
+     * the kernel logger always reports as gone by the time the stop lands, and
+     * printing that on a good run is what made the truncated ones look normal. */
+    if (!s->was_running && s->span_s > 0.0 && s->span_s < elapsed_s - 2.0)
         ct_buf_addf(out, "  the session had already ended on its own before the stop was asked for\n");
     if (s->span_s > 0.0) {
         ct_buf_addf(out, "  the last event in the file is at %.1f s of the %.1f s recorded",
