@@ -1299,13 +1299,16 @@ int ct_boot_prepare(char *err, size_t errlen)
     _snwprintf(args, 1024, L"-profiledetails \"%ls!CostTrace.Verbose.File\"", wprp);
     if (ct_run_wpr(args, 0, err, errlen) != 0) {
         /* fall back to the built-in CPU profile, which also records context switches */
-        _snwprintf(args, 1024, L"-boottrace -addboot CPU");
+        _snwprintf(args, 1024, L"-boottrace -addboot CPU -filemode");
         if (ct_run_wpr(args, 0, err, errlen) != 0) return -1;
         return 1;   /* 1 = used the built-in profile */
     }
-    /* memory mode, not -filemode: a boot session nobody stops then fills a fixed
-     * buffer in RAM and stops recording, instead of filling the disk. */
-    _snwprintf(args, 1024, L"-boottrace -addboot \"%ls!CostTrace.Verbose.File\"", wprp);
+    /* File-backed, not memory. A boot trace kept only in memory fills its buffer
+     * and stops recording part way through the boot: the first real boot trace
+     * covered 72 s of a 106 s boot and could only account for 68% of it. With
+     * -filemode the buffers are written out as they fill, so the whole boot is
+     * captured, and the pool still bounds what a boot nobody stops can write. */
+    _snwprintf(args, 1024, L"-boottrace -addboot \"%ls!CostTrace.Verbose.File\" -filemode", wprp);
     if (ct_run_wpr(args, 0, err, errlen) != 0) return -1;
     return 0;
 }

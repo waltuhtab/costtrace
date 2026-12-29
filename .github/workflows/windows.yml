@@ -45,6 +45,21 @@ jobs:
           call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat"
           build.bat test
 
+      - name: Arming a boot trace is accepted, then cancelled
+        shell: pwsh
+        run: |
+          if (-not (Test-Path traces)) { New-Item -ItemType Directory traces | Out-Null }
+          # This cannot reboot a runner, so it proves the part that can be proved
+          # here: Windows Performance Recorder accepts the arm command with a
+          # file-backed boot trace, and the cancel path clears it again.
+          & build\costtrace.exe boot-prep 2>&1 | Tee-Object -FilePath traces\boot-prep.txt
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::arming a boot trace was rejected"; Get-Content traces\boot-prep.txt; exit 1 }
+          $prep = Get-Content traces\boot-prep.txt -Raw
+          if ($prep -notmatch 'armed|Armed') { Write-Host "::warning::the output did not say it was armed" }
+          & build\costtrace.exe stop 2>&1 | Tee-Object -FilePath traces\boot-stop.txt
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::cancelling the armed boot trace failed"; exit 1 }
+          Write-Host "::notice::boot trace armed and cancelled; a real boot still has to run on real hardware"
+
       - name: The window builds, starts with no arguments, and has its About text
         shell: pwsh
         run: |
