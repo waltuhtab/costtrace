@@ -85,6 +85,22 @@ double ct_wall_ms(const ct_result *r)
     return (double)(r->t_last - r->t_first) * 1000.0 / (double)r->freq;
 }
 
+/* How much of the machine's time the trace accounts for, as a fraction: the
+ * same figure the report prints, in a form the diff header can show. */
+double ct_accounted_pct(const ct_result *r)
+{
+    double avail;
+    if (!r) return 0.0;
+    avail = ct_wall_ms(r) * (double)r->ncpu;
+    return avail > 0.0 ? ct_ms(r->total_cpu, r->freq) / avail : 0.0;
+}
+
+/* The report calls 97% to 103% a pass; a diff header says the same thing. */
+int ct_accounted_ok(double pct)
+{
+    return pct >= 0.97 && pct <= 1.03;
+}
+
 static void *xrealloc(void *p, size_t n)
 {
     void *q = realloc(p, n ? n : 1);
@@ -1162,16 +1178,40 @@ void ct_diff_text(const ct_result *a, const ct_result *b,
     ma = ct_ms(a->total_cpu - a->idle_cpu, a->freq);
     mb = ct_ms(b->total_cpu - b->idle_cpu, b->freq);
 
+    double wall_a = ct_wall_ms(a) / 1000.0, wall_b = ct_wall_ms(b) / 1000.0;
+    double pct_a = ct_accounted_pct(a), pct_b = ct_accounted_pct(b);
+    double longer = wall_a > wall_b ? wall_a : wall_b;
+    double shorter = wall_a > wall_b ? wall_b : wall_a;
+    int spans_differ = longer > 0.0 && (longer - shorter) / longer > CT_DIFF_SPAN_TOLERANCE;
+
     ct_buf_addf(out, "CostTrace %s  -  before / after\n", CT_VERSION_STR);
     fmt_ms(x, sizeof(x), ma);
-    ct_buf_addf(out, "Before: %s\n        wall %.2f s, %d CPUs, busy %s ms\n",
-                label_a ? label_a : "a", ct_wall_ms(a) / 1000.0, a->ncpu, x);
+    ct_buf_addf(out, "Before: %s\n        covers %.2f s, %d CPUs, busy %s ms, accounted %.1f%%%s\n",
+                label_a ? label_a : "a", wall_a, a->ncpu, x, pct_a * 100.0,
+                ct_accounted_ok(pct_a) ? "" : "  OUT OF RANGE");
     fmt_ms(x, sizeof(x), mb);
-    ct_buf_addf(out, "After:  %s\n        wall %.2f s, %d CPUs, busy %s ms\n",
-                label_b ? label_b : "b", ct_wall_ms(b) / 1000.0, b->ncpu, x);
+    ct_buf_addf(out, "After:  %s\n        covers %.2f s, %d CPUs, busy %s ms, accounted %.1f%%%s\n",
+                label_b ? label_b : "b", wall_b, b->ncpu, x, pct_b * 100.0,
+                ct_accounted_ok(pct_b) ? "" : "  OUT OF RANGE");
     fmt_ms(x, sizeof(x), mb - ma);
     snprintf(w, sizeof(w), "%+.1f%%", ma > 0 ? (mb - ma) * 100.0 / ma : 0.0);
-    ct_buf_addf(out, "Change in busy CPU: %s ms  (%s)\n\n", x, w);
+    ct_buf_addf(out, "Change in busy CPU: %s ms  (%s)\n", x, w);
+    if (spans_differ) {
+        ct_buf_addf(out,
+            "\nTHESE TRACES ARE NOT THE SAME LENGTH: %.2f s against %.2f s, %.1f%% apart.\n"
+            "A longer recording has more time to spend, so the millisecond columns below\n"
+            "are not a fair comparison. The per-second columns are, and the last column\n"
+            "is the change that matters. For a before/after measurement, record both runs\n"
+            "for the same number of seconds.\n",
+            wall_a, wall_b, (longer - shorter) * 100.0 / longer);
+    }
+    if (!ct_accounted_ok(pct_a) || !ct_accounted_ok(pct_b)) {
+        ct_buf_addf(out,
+            "\nONE OF THESE TRACES DID NOT ACCOUNT FOR ITS TIME (see OUT OF RANGE above).\n"
+            "Comparing against a trace that failed its own check compares against a\n"
+            "number this tool cannot vouch for. Re-record it before trusting the deltas.\n");
+    }
+    ct_buf_addf(out, "\n");
 
     if (!a->have_cswitch || !b->have_cswitch) {
         ct_buf_addf(out, "One of the traces has no context switch events; nothing to compare.\n");
@@ -1179,20 +1219,28 @@ void ct_diff_text(const ct_result *a, const ct_result *b,
         return;
     }
 
-    ct_buf_addf(out, "  #  %-26s %12s %12s %12s %9s\n",
-                "PROCESS", "BEFORE ms", "AFTER ms", "DELTA ms", "CHANGE");
+    ct_buf_addf(out, "  #  %-24s %11s %11s %11s %9s %9s %9s\n",
+                "PROCESS", "BEFORE ms", "AFTER ms", "DELTA ms", "CHANGE", "BEFORE /s", "AFTER /s");
     for (i = 0; i < n; i++) {
         double va = ct_ms(rows[i].a, a->freq), vb = ct_ms(rows[i].b, b->freq);
+        char r1[24], r2[24];
         if (topn > 0 && shown >= topn) break;
         if (va == 0.0 && vb == 0.0) continue;
         shown++;
-        trunc_name(rows[i].name, nm, sizeof(nm), 26);
+        trunc_name(rows[i].name, nm, sizeof(nm), 24);
         fmt_ms(x, sizeof(x), va);
         fmt_ms(y, sizeof(y), vb);
         fmt_ms(z, sizeof(z), vb - va);
         if (va <= 0.0) snprintf(w, sizeof(w), "new");
         else snprintf(w, sizeof(w), "%+.1f%%", (vb - va) * 100.0 / va);
-        ct_buf_addf(out, "%3d  %-26s %12s %12s %12s %9s\n", shown, nm, x, y, z, w);
+        /* Time per second of recording: the only figure that compares two
+         * traces of different length. */
+        if (wall_a > 0.0) snprintf(r1, sizeof(r1), "%.1f", va / wall_a);
+        else snprintf(r1, sizeof(r1), "-");
+        if (wall_b > 0.0) snprintf(r2, sizeof(r2), "%.1f", vb / wall_b);
+        else snprintf(r2, sizeof(r2), "-");
+        ct_buf_addf(out, "%3d  %-24s %11s %11s %11s %9s %9s %9s\n",
+                    shown, nm, x, y, z, w, r1, r2);
     }
     if (topn > 0 && n > (size_t)shown)
         ct_buf_addf(out, "     ... %llu more processes not shown\n",
@@ -1204,12 +1252,14 @@ void ct_diff_csv(const ct_result *a, const ct_result *b, ct_buf *out)
 {
     ct_diffrow *rows = NULL;
     size_t n = build_diff(a, b, &rows), i;
-    ct_buf_addf(out, "process,before_ms,after_ms,delta_ms,change_pct\n");
+    double wall_a = ct_wall_ms(a) / 1000.0, wall_b = ct_wall_ms(b) / 1000.0;
+    ct_buf_addf(out, "process,before_ms,after_ms,delta_ms,change_pct,before_ms_per_s,after_ms_per_s\n");
     for (i = 0; i < n; i++) {
         double va = ct_ms(rows[i].a, a->freq), vb = ct_ms(rows[i].b, b->freq);
         if (va == 0.0 && vb == 0.0) continue;
-        ct_buf_addf(out, "\"%s\",%.1f,%.1f,%.1f,%.1f\n", rows[i].name, va, vb, vb - va,
-                    va > 0 ? (vb - va) * 100.0 / va : 0.0);
+        ct_buf_addf(out, "\"%s\",%.1f,%.1f,%.1f,%.1f,%.1f,%.1f\n", rows[i].name, va, vb, vb - va,
+                    va > 0 ? (vb - va) * 100.0 / va : 0.0,
+                    wall_a > 0.0 ? va / wall_a : 0.0, wall_b > 0.0 ? vb / wall_b : 0.0);
     }
     free(rows);
 }

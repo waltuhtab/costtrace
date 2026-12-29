@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-#define CT_VERSION_STR "0.1.13"
+#define CT_VERSION_STR "1.0.0"
 
 #define CT_MAX_NAME     64
 #define CT_MAX_SERVICES 200
@@ -156,6 +156,11 @@ void ct_buf_addf(ct_buf *b, const char *fmt, ...);
 
 void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out);
 void ct_report_csv(const ct_result *r, ct_buf *out);
+/* A diff between recordings of different lengths is not a fair comparison, so
+ * say so above a tolerance of 2% of the longer one. */
+#define CT_DIFF_SPAN_TOLERANCE 0.02
+double ct_accounted_pct(const ct_result *r);
+int    ct_accounted_ok(double pct);
 void ct_diff_text(const ct_result *a, const ct_result *b,
                   const char *label_a, const char *label_b, int topn, ct_buf *out);
 void ct_diff_csv(const ct_result *a, const ct_result *b, ct_buf *out);

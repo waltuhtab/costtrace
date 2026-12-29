@@ -1,6 +1,6 @@
 # CostTrace 0.1.13 - a boot trace that covers the whole boot
 
-The first real boot trace on your ThinkPad covered 72 seconds of a 106 second
+The first real boot trace on a 4-core ThinkPad covered 72 seconds of a 106 second
 boot. This release is about why, and what changed so it does not happen again.
 
 ## What was wrong

@@ -277,6 +277,69 @@ static void test_diff(void)
     ct_engine_free(e2);
 }
 
+/* Two recordings of different lengths are not a fair comparison, so the diff
+ * has to say so, show what each one covers and what each one accounted for, and
+ * give a per-second figure that is comparable whatever the lengths are. */
+static void test_diff_lengths(void)
+{
+    ct_engine *e1 = ct_engine_new(1, FREQ), *e2 = ct_engine_new(1, FREQ);
+    ct_result a, b;
+    ct_buf buf;
+    ct_event ev;
+
+    /* one second: explorer busy the whole time, idle never runs */
+    ct_engine_feed(e1, &(ct_event){.kind = CT_EV_PROCESS_START, .pid = 10, .name = "explorer.exe"});
+    ev = ev_switch(ms(0), 0, 0, 1, 10); ct_engine_feed(e1, &ev);
+    ev = ev_switch(ms(1000), 0, 1, 0, 0); ct_engine_feed(e1, &ev);
+
+    /* two seconds: the same process, twice as much time to spend */
+    ct_engine_feed(e2, &(ct_event){.kind = CT_EV_PROCESS_START, .pid = 20, .name = "explorer.exe"});
+    ev = ev_switch(ms(0), 0, 0, 1, 20); ct_engine_feed(e2, &ev);
+    ev = ev_switch(ms(2000), 0, 1, 0, 0); ct_engine_feed(e2, &ev);
+
+    ct_engine_finish(e1, &a);
+    ct_engine_finish(e2, &b);
+
+    ct_buf_init(&buf);
+    ct_diff_text(&a, &b, "one.etl", "two.etl", 10, &buf);
+    CHECK(buf.p != NULL, "diff produced no text");
+    if (buf.p) {
+        CHECK(strstr(buf.p, "NOT THE SAME LENGTH") != NULL,
+              "a 1 s against 2 s diff did not warn about the lengths");
+        CHECK(strstr(buf.p, "covers 1.00 s") != NULL, "the before span is missing from the header");
+        CHECK(strstr(buf.p, "covers 2.00 s") != NULL, "the after span is missing from the header");
+        CHECK(strstr(buf.p, "accounted 100.0%") != NULL, "the accounting figure is missing from the header");
+        CHECK(strstr(buf.p, "BEFORE /s") != NULL, "there is no per-second column");
+        /* 1000 ms over 1 s is 1000 ms/s; 2000 ms over 2 s is also 1000 ms/s, so
+         * the per-second figures match even though the millisecond columns do not */
+        CHECK(strstr(buf.p, "1000.0") != NULL, "the per-second figure is missing");
+    }
+    ct_buf_free(&buf);
+
+    /* equal lengths: no warning */
+    ct_buf_init(&buf);
+    ct_diff_text(&a, &a, "one.etl", "one-again.etl", 10, &buf);
+    if (buf.p) CHECK(strstr(buf.p, "NOT THE SAME LENGTH") == NULL,
+                     "two identical spans were reported as different lengths");
+    ct_buf_free(&buf);
+
+    /* the CSV carries the same per-second figures */
+    ct_buf_init(&buf);
+    ct_diff_csv(&a, &b, &buf);
+    if (buf.p) {
+        CHECK(strstr(buf.p, "before_ms_per_s,after_ms_per_s") != NULL,
+              "the CSV has no per-second columns");
+        CHECK(strstr(buf.p, "\"explorer.exe\",1000.0,2000.0,1000.0,100.0,1000.0,1000.0") != NULL,
+              "the CSV row is wrong: %s", buf.p);
+    }
+    ct_buf_free(&buf);
+
+    ct_result_free(&a);
+    ct_result_free(&b);
+    ct_engine_free(e1);
+    ct_engine_free(e2);
+}
+
 /* A trace can carry a clock that does not match the frequency in its header.
  * The timestamps decide, and the report says so. */
 static void test_clock_calibration(void)
@@ -336,6 +399,7 @@ int main(void)
     test_driver_time();
     test_driver_resolution();
     test_diff();
+    test_diff_lengths();
     test_no_cswitch();
     test_clock_calibration();
     if (failures) {
