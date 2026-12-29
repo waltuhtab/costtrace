@@ -60,6 +60,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::cancelling the armed boot trace failed"; exit 1 }
           Write-Host "::notice::boot trace armed and cancelled; a real boot still has to run on real hardware"
 
+      - name: Read a trace Windows recorded itself, with classes this tool does not decode
+        shell: pwsh
+        run: |
+          if (-not (Test-Path traces)) { New-Item -ItemType Directory traces | Out-Null }
+          & "$env:SystemRoot\System32\wpr.exe" -start CPU -filemode 2>&1 | Out-Null
+          Start-Sleep -Seconds 6
+          & "$env:SystemRoot\System32\wpr.exe" -stop traces\wpr.etl 2>&1 | Out-Null
+          & build\costtrace.exe show traces\wpr.etl --top 5 *>&1 | Tee-Object -FilePath traces\wpr-show.txt
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::a trace Windows recorded itself could not be read"; exit 1 }
+          $s = Get-Content traces\wpr-show.txt -Raw
+          if ($s -notmatch 'Accounted for') { Write-Host "::error::the trace Windows recorded itself produced no accounting line"; exit 1 }
+          $n = ([regex]::Matches($s, '(?m)^  \? ')).Count
+          Write-Host "::notice::$n unclassified class rows, each named from the provider table and marked with ?"
+          if ($s -match '(?m)^  \? .*provider [0-9a-f]{8}-') { Write-Host "::notice::an unclassified class printed its provider GUID" }
+
       - name: The window builds, starts with no arguments, and has its About text
         shell: pwsh
         run: |
