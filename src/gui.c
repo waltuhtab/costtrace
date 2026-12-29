@@ -552,7 +552,7 @@ static void on_command(WPARAM id)
         if (j->seconds <= 0) j->seconds = 60;
         GetWindowTextW(g_maxmb, tmp, 32);
         j->max_mb = (unsigned)_wtoi(tmp);
-        j->file_limit_mb = ct_file_limit_for(j->seconds);
+        j->file_limit_mb = 0;   /* the size cap is the one in the box; Windows enforces it */
         GetWindowTextW(g_top, tmp, 32);
         j->topn = _wtoi(tmp);
         default_out(j->path, 1024);

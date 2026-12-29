@@ -932,7 +932,17 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned fi
                    asked, max_mb, CT_MIN_MAX_MB, CT_MAX_MAX_MB);
         }
     }
-    props = props_alloc(KERNEL_LOGGER_NAMEW, etl, file_limit_mb, &size);
+    /* One ceiling. --max-mb is the advertised limit and Windows enforces it, so
+     * it holds even if this process is killed or hangs; --file-limit can only
+     * lower it, never raise it. With the buffers finally the right size, a limit
+     * no longer cuts a recording short: 256 MB now holds a full 60 s idle run. */
+    {
+        unsigned limit = max_mb;
+        if (file_limit_mb && file_limit_mb < max_mb) limit = file_limit_mb;
+        if (!limit) limit = CT_DEFAULT_MAX_MB;
+        props = props_alloc(KERNEL_LOGGER_NAMEW, etl, limit, &size);
+        file_limit_mb = limit;
+    }
     if (!props) { set_err(err, errlen, "out of memory"); return -1; }
 
     /* Sequential mode, so the file holds every event and the size is the real
@@ -973,10 +983,9 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned fi
 
     printf("recording %d s of idle into %ls\n", seconds, etl);
     printf("  tracing: process, thread, context switches, image load, DPC, interrupt\n");
-    printf("  file limit: %u MB%s\n", file_limit_mb,
-           file_limit_mb ? "" : " (none asked for; Windows picks the file size)");
-    printf("  stops at %d s, or when the data reaches the %u MB cap, whichever comes first\n",
-           seconds, max_mb);
+    printf("  size limit: %u MB, enforced by Windows\n", file_limit_mb);
+    printf("  stops at %d s, or when the file reaches the %u MB limit, whichever comes first\n",
+           seconds, file_limit_mb);
     printf("  press Ctrl+C to stop early\n");
     {
         session_state ss;
@@ -1159,6 +1168,9 @@ int ct_record_idle(const wchar_t *etl, int seconds, unsigned max_mb, unsigned fi
         int status;
         if (reason == 1 || reason == 3) status = CT_REC_STOPPED;
         else if (reason == 4) status = CT_REC_CAPPED;
+        else if (file_limit_mb &&
+                 fin2.file_bytes >= (unsigned long long)file_limit_mb * 1024ULL * 1024ULL)
+            status = CT_REC_CAPPED;   /* Windows ended it because the file was full */
         /* Truncation is measured from the trace itself, not from whether the
          * session was still there when the stop was asked for: the kernel logger
          * routinely reports as gone a moment before the stop lands, and a healthy

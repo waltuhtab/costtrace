@@ -48,6 +48,16 @@ static const char *USAGE =
 
 static void say(const char *s) { fputs(s, stdout); fflush(stdout); }
 
+/* Used by the automated Windows run: stop the recording from another thread the
+ * same way the window does when it is closed, which is the same path Ctrl+C
+ * takes. Not in the usage text on purpose. */
+static DWORD WINAPI stop_after_thread(LPVOID p)
+{
+    Sleep((DWORD)((unsigned)(uintptr_t)p) * 1000u);
+    ct_record_cancel();
+    return 0;
+}
+
 static int fail(const char *err)
 {
     fprintf(stderr, "costtrace: %s\n", err);
@@ -168,6 +178,7 @@ int main(int argc, char **argv)
         unsigned max_mb = 0;
         unsigned file_limit_mb = 0;
         int file_limit_given = 0;
+        unsigned stop_after = 0;
         const wchar_t *files[3] = {0, 0, 0};
         int nfiles = 0;
         wchar_t out[1024];
@@ -189,6 +200,9 @@ int main(int argc, char **argv)
                 int v = _wtoi(wargv[++i]);
                 file_limit_mb = v > 0 ? (unsigned)v : 0;
                 file_limit_given = 1;
+            } else if (!strcmp(a, "--stop-after") && i + 1 < wargc) {
+                int v = _wtoi(wargv[++i]);
+                stop_after = v > 0 ? (unsigned)v : 0;
             } else if (!strcmp(a, "--force")) {
                 force = 1;
             } else if ((!strcmp(a, "-o") || !strcmp(a, "--out")) && i + 1 < wargc) {
@@ -218,7 +232,12 @@ int main(int argc, char **argv)
                 return fail("recording needs an administrator prompt.\n"
                             "  Open Command Prompt as administrator and run the same command again.");
             if (!out[0]) default_etl(out, 1024, L"idle");
-            if (!file_limit_given) file_limit_mb = ct_file_limit_for(seconds);
+            (void)file_limit_given;   /* the ceiling is --max-mb; --file-limit can only lower it */
+            if (stop_after) {
+                HANDLE h = CreateThread(NULL, 0, stop_after_thread,
+                                        (LPVOID)(uintptr_t)stop_after, 0, NULL);
+                if (h) CloseHandle(h);
+            }
             {
                 int st = ct_record_idle(out, seconds, max_mb, file_limit_mb, err, sizeof(err));
                 if (st < 0) return fail(err);

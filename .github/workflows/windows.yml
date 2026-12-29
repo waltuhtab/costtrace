@@ -73,6 +73,21 @@ jobs:
           if ($h -notmatch 'With no arguments at all, the window') { Write-Host "::error::the usage text does not say the window is the default"; exit 1 }
           Write-Host "::notice::command line unchanged with arguments"
 
+      - name: The session killed from outside, mid recording
+        shell: pwsh
+        run: |
+          if (-not (Test-Path traces)) { New-Item -ItemType Directory traces | Out-Null }
+          $p = Start-Process -FilePath "build\costtrace.exe" -ArgumentList 'idle','30','-o','traces\g.etl' -PassThru -RedirectStandardOutput traces\log-g.txt
+          Start-Sleep -Seconds 8
+          & logman stop "NT Kernel Logger" -ets 2>&1 | Out-Null
+          $p.WaitForExit()
+          "exit=$($p.ExitCode)" | Out-File -Append -FilePath traces\log-g.txt
+          Get-Content traces\log-g.txt
+          if ($p.ExitCode -eq 0) { Write-Host "::error::a recording killed from outside exited as a success"; exit 1 }
+          $g = Get-Content traces\log-g.txt -Raw
+          if ($g -notmatch 'INCOMPLETE') { Write-Host "::error::a recording killed from outside was not marked INCOMPLETE"; exit 1 }
+          Write-Host "::notice::killed from outside: nonzero exit and INCOMPLETE"
+
       - name: Record twice, with and without a file limit
         shell: cmd
         run: |
@@ -96,6 +111,14 @@ jobs:
           build\costtrace.exe idle 30 -o traces\e.etl > traces\log-e.txt 2>&1
           type traces\log-e.txt
           taskkill /f /im powershell.exe > nul 2>&1
+          echo ==== F: stopped from inside, the way closing the window stops it ====
+          build\costtrace.exe idle 30 --stop-after 8 -o traces\f.etl > traces\log-f.txt 2>&1
+          echo exit=%ERRORLEVEL% >> traces\log-f.txt
+          type traces\log-f.txt
+          echo ==== H: the advertised size cap ====
+          build\costtrace.exe idle 30 --max-mb 8 -o traces\h.etl > traces\log-h.txt 2>&1
+          echo exit=%ERRORLEVEL% >> traces\log-h.txt
+          type traces\log-h.txt
           echo ==== probe A ====
           build\costtrace.exe probe traces\a.etl >> traces\log-a.txt 2>&1
           echo ==== show A ====
@@ -144,6 +167,17 @@ jobs:
             Write-Host "run E (30 s under load): last event at $([double]$matches[1]) s"
           }
           if ($e -match 'Events ([0-9,]+)') { Write-Host "run E events: $($matches[1])" }
+
+          $f = Get-Content traces\log-f.txt -Raw
+          if ($f -notmatch 'PARTIAL, stopped by hand') { $fail += "a recording stopped from inside was not reported as partial" }
+          if ($f -notmatch 'exit=0') { $fail += "a recording stopped by hand did not exit 0" }
+          Write-Host "run F (stopped from inside): $($f -match 'PARTIAL, stopped by hand')"
+
+          $h = Get-Content traces\log-h.txt -Raw
+          if ($h -notmatch 'size cap') { $fail += "a run at the size cap did not say the cap stopped it" }
+          if ($h -notmatch 'PARTIAL, stopped at the size cap') { $fail += "a run at the size cap was not reported as partial" }
+          if ($h -match 'INCOMPLETE') { $fail += "a run at the size cap was called incomplete instead of partial" }
+          Write-Host "run H (8 MB cap): cap reported = $($h -match 'size cap')"
           if ($e -match 'the file occupies ([0-9.,]+) MB of disk, not the ([0-9.,]+) MB it claims') {
             Write-Host "::notice::the trace file occupies $($matches[1]) MB of disk for a claimed $($matches[2]) MB"
           }
