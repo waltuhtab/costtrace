@@ -1,6 +1,14 @@
+<p align="center">
+  <img src="assets/icon-128.png" width="128" height="128" alt="CostTrace: a stopwatch">
+</p>
+
 # CostTrace
 
-What Windows is actually spending its time on, in milliseconds, from an ETW trace of a boot or of a minute of idle. One native executable. No installer, no .NET, no Windows ADK.
+**What Windows actually spent its time on, in milliseconds, ranked by process, service and driver, from an ETW trace of a boot or of a minute of idle.** One native executable. No installer, no .NET, no Windows ADK.
+
+[![Windows build and run](https://github.com/waltuhtab/costtrace/actions/workflows/windows.yml/badge.svg)](https://github.com/waltuhtab/costtrace/actions/workflows/windows.yml)
+
+One boot of a Windows 10 laptop, ranked:
 
 ```
 CPU time by process
@@ -15,17 +23,17 @@ CPU time by process
 Accounted for 669,981.3 ms of 669,978.0 ms available (100.0%)  OK
 ```
 
+## Install
+
+Download **[costtrace.exe](../../releases/latest)** and put it anywhere. That is the whole installation: one statically linked executable, no runtime, no dependencies, no registry footprint, nothing to uninstall. Delete the file when you are done.
+
+Recording needs an administrator prompt, because Windows requires one for kernel tracing. Reading a trace does not.
+
 ## The problem it solves
 
 Windows will happily tell you what is running. It will not tell you what that costs. When a machine takes two minutes to reach a usable desktop, or sits at 30% CPU with nothing on screen, the answer is spread across Task Manager, Resource Monitor, Autoruns, the Event Viewer and a performance trace that needs a professional tool to read.
 
-CostTrace answers one question with one command: **which processes, services and drivers used this machine's time, in milliseconds, ranked.** It answers it for a period of idle and for a whole boot, it shows its own arithmetic so the answer can be checked, and it can compare two recordings so a change can be measured instead of guessed.
-
-## Install
-
-Download `costtrace.exe` from [Releases](../../releases/latest) and put it anywhere. That is the whole installation: it is one statically linked executable with no runtime, no dependencies and no registry footprint. Nothing to uninstall, delete the file when you are done.
-
-Recording needs an administrator prompt (Windows requires it for kernel tracing). Reading a trace does not.
+CostTrace answers one question with one command: **which processes, services and drivers used this machine's time, in milliseconds, ranked.** For a period of idle or for a whole boot. It shows its own arithmetic so the answer can be checked, and it compares two recordings so a change can be measured instead of guessed.
 
 ## Quick start
 
@@ -35,7 +43,7 @@ In an administrator Command Prompt or PowerShell, record one minute and read it:
 costtrace idle 60
 ```
 
-That records a minute, writes it to a file, and prints the table above. To keep the trace and read it again later:
+That records a minute, writes it to a file and prints the table above. To keep the trace and read it again later:
 
 ```
 costtrace idle 60 -o minute.etl
@@ -51,6 +59,22 @@ costtrace boot-stop C:\traces\boot.etl
 ```
 
 `boot-prep` arms the trace and tells you to reboot. After the reboot, `boot-stop` saves the trace and ranks it: which processes, services and drivers spent the boot's time. If you decide not to reboot, `costtrace stop` cancels it.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `costtrace idle [seconds] [-o file.etl]` | Record N seconds (default 60) of this machine, then rank the cost. |
+| `costtrace show <file.etl>` | Rank a trace you already have. |
+| `costtrace diff <before.etl> <after.etl>` | Compare two recordings: what got cheaper, what got worse. |
+| `costtrace probe <file.etl>` | Say what is actually inside a trace, class by class, and whether it has the events the ranking needs. |
+| `costtrace boot-prep` | Arm the next boot, then reboot. |
+| `costtrace boot-stop <file.etl>` | Save the boot trace after the reboot and rank it. |
+| `costtrace stop` | Stop a session left running and cancel an armed boot trace. |
+| `costtrace clean [days]` | Delete the traces this tool recorded, older than N days (default: all). |
+| `costtrace gui` | The same thing in a plain Win32 window. |
+
+`--top N` limits the rows, `--csv` prints CSV instead of a table, `--max-mb N` sets the recording's size limit (8 to 2048 MB, default 256), and `--force` reads a trace larger than 2560 MB. Run it with no arguments to see the same list.
 
 ## Where the numbers come from
 
@@ -158,7 +182,7 @@ With MinGW-w64:
 build-mingw.bat
 ```
 
-The output is `build\costtrace.exe`, statically linked, around 360 KB. The arithmetic is covered by `tests/`, which builds a synthetic trace with a known answer and checks it; `build.bat test` runs it.
+The output is `build\costtrace.exe`, statically linked, around 370 KB. The arithmetic is covered by `tests/`, which builds a synthetic trace with a known answer and checks it; `build.bat test` runs it.
 
 ## Layout
 
