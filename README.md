@@ -193,7 +193,6 @@ src/services.c   service names for processes and drivers
 src/main.c       command line
 src/gui.c        Win32 window over the same code
 tests/           synthetic-trace checks for the arithmetic
-tools/           icon generator
 assets/          icon, previews, version resource
 ```
 
