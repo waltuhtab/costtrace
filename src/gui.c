@@ -232,7 +232,7 @@ static void columns_table(void)
     LVCOLUMNW c;
     static const wchar_t *names[] = {L"#", L"Process", L"PID", L"CPU ms", L"% total",
                                      L"% busy", L"Switches", L"Services"};
-    static const int widths[] = {40, 200, 60, 90, 70, 70, 80, 380};
+    static const int widths[] = {40, 280, 70, 90, 70, 70, 80, 380};
     int i;
     ListView_DeleteAllItems(g_list);
     memset(&c, 0, sizeof(c));

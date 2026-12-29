@@ -904,7 +904,7 @@ void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out
     n = r->nprocs;
     ct_buf_addf(out, "\nCPU time by process%s\n",
                 (topn > 0 && (size_t)topn < n) ? " (top rows, rest summed at the bottom)" : "");
-    ct_buf_addf(out, "  #  %-26s %6s %12s %8s %8s %10s  %s\n",
+    ct_buf_addf(out, "  #  %-34s %7s %12s %8s %8s %10s  %s\n",
                 "PROCESS", "PID", "CPU ms", "TOTAL", "BUSY", "SWITCHES", "SERVICES");
 
     for (i = 0; i < n; i++) {
@@ -912,12 +912,12 @@ void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out
         char ms[48];
         if (topn > 0 && shown >= topn) break;
         shown++;
-        trunc_name(proc_label(p, lab, sizeof(lab)), nm, sizeof(nm), 26);
+        trunc_name(proc_label(p, lab, sizeof(lab)), nm, sizeof(nm), 34);
         fmt_ms(ms, sizeof(ms), ct_ms(p->cpu, r->freq));
         fmt_pct(p1, sizeof(p1), ct_ms(p->cpu, r->freq), avail);
         fmt_pct(p2, sizeof(p2), ct_ms(p->cpu, r->freq), busy);
         group_u64(p3, sizeof(p3), p->switches);
-        ct_buf_addf(out, "%3d  %-26s %6u %12s %8s %8s %10s  %s\n",
+        ct_buf_addf(out, "%3d  %-34s %7u %12s %8s %8s %10s  %s\n",
                     shown, nm, p->pid, ms, p1, p2, p3, svc_or_dash(p));
     }
     if (topn > 0 && n > (size_t)shown) {
@@ -927,15 +927,15 @@ void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out
         fmt_ms(ms, sizeof(ms), ct_ms(rest, r->freq));
         fmt_pct(p1, sizeof(p1), ct_ms(rest, r->freq), avail);
         fmt_pct(p2, sizeof(p2), ct_ms(rest, r->freq), busy);
-        ct_buf_addf(out, "     %-26s %6s %12s %8s %8s\n",
+        ct_buf_addf(out, "     %-34s %7s %12s %8s %8s\n",
                     "(other processes)", "", ms, p1, p2);
     }
 
     fmt_ms(p1, sizeof(p1), ct_ms(r->idle_cpu, r->freq));
     fmt_pct(p2, sizeof(p2), ct_ms(r->idle_cpu, r->freq), avail);
     fmt_ms(p3, sizeof(p3), busy);
-    ct_buf_addf(out, "     %-26s %6s %12s %8s %8s\n", "IDLE", "", p1, p2, "");
-    ct_buf_addf(out, "     %-26s %6s %12s %8s %8s\n", "BUSY (all processes)", "", p3, "", "");
+    ct_buf_addf(out, "     %-34s %7s %12s %8s %8s\n", "IDLE", "", p1, p2, "");
+    ct_buf_addf(out, "     %-34s %7s %12s %8s %8s\n", "BUSY (all processes)", "", p3, "", "");
 
     append_check(r, out);
 
@@ -1033,8 +1033,11 @@ void ct_report_csv(const ct_result *r, ct_buf *out)
     for (i = 0; i < r->nprocs; i++) {
         const ct_proc *p = &r->procs[i];
         double ms = ct_ms(p->cpu, r->freq);
+        char lab[32];
+        /* the same label the text table uses, so the two outputs agree */
+        const char *nm = proc_label(p, lab, sizeof(lab));
         ct_buf_addf(out, "\"%s\",%u,\"%s\",%.1f,%.2f,%.2f,%llu\n",
-                    p->name, p->pid, p->services, ms,
+                    nm, p->pid, p->services, ms,
                     avail > 0 ? ms * 100.0 / avail : 0.0,
                     busy > 0 ? ms * 100.0 / busy : 0.0,
                     (unsigned long long)p->switches);
