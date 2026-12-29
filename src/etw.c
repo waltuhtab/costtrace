@@ -1269,8 +1269,6 @@ static const char *WPRP_TEXT =
 "        </SystemCollectorId>\n"
 "      </Collectors>\n"
 "    </Profile>\n"
-"    <Profile Id=\"CostTrace.Verbose.Memory\" Base=\"CostTrace.Verbose.File\" Name=\"CostTrace\"\n"
-"             LoggingMode=\"Memory\" DetailLevel=\"Verbose\" />\n"
 "  </Profiles>\n"
 "</WindowsPerformanceRecorder>\n";
 

@@ -66,6 +66,7 @@ jobs:
             Get-Content $wprp
             & "$env:SystemRoot\System32\wpr.exe" -profiledetails "$wprp!CostTrace.Verbose.File" 2>&1 | Tee-Object -FilePath traces\wpr-profile.txt
             Write-Host "wpr -profiledetails exit=$LASTEXITCODE"
+            $global:LASTEXITCODE = 0
           } else {
             Write-Host "::warning::boot-prep did not leave a profile in TEMP"
           }
