@@ -74,7 +74,7 @@ costtrace boot-stop C:\traces\boot.etl
 | `costtrace clean [days]` | Delete the traces this tool recorded, older than N days (default: all). |
 | `costtrace gui` | The same thing in a plain Win32 window. |
 
-`--top N` limits the rows, `--csv` prints CSV instead of a table, `--max-mb N` sets the recording's size limit (8 to 2048 MB, default 256), and `--force` reads a trace larger than 2560 MB. Run it with no arguments to see the same list.
+`--top N` limits the rows, `--csv` prints CSV instead of a table, `--max-mb N` sets the recording's size limit (8 to 2048 MB, default 256), and `--force` reads a trace larger than 2560 MB. `costtrace --help` prints the same list, and `costtrace <command> --help` explains one command.
 
 ## Where the numbers come from
 
