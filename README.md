@@ -152,7 +152,7 @@ The output is `build\costtrace.exe`, statically linked, around 200 KB.
 
 ## Status
 
-Version 0.1.10. Honest about what is and is not proven:
+Version 0.1.11. Honest about what is and is not proven:
 
 - The attribution engine (`src/core.c`) is covered by `tests/test_core.c`, which builds a synthetic timeline with a known answer and checks it. Run it with `build.bat test`.
 - The Windows layer has run on a real machine, several times. The accounting line read 99.9% on one run (259,834 ms of 259,995 ms available on 4 CPUs over 65 s), which is the check that makes the table trustworthy.
