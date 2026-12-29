@@ -31,6 +31,7 @@
 #include <stdarg.h>
 #include <evntrace.h>
 #include <evntcons.h>
+#include <tdh.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -350,6 +351,33 @@ static int guid_eq(const GUID *a, const GUID *b)
 }
 
 static void probe_record(const EVENT_HEADER *h, uint16_t len);
+/* The provider's own name for a GUID, from the providers registered on this
+ * machine. Windows keeps that table; asking it is how an event class this tool
+ * does not decode gets a name a reader can act on, instead of "other". */
+static int provider_name(const GUID *g, char *out, size_t cap)
+{
+    PROVIDER_ENUMERATION_INFO *info;
+    ULONG size = 0, i;
+    int found = 0;
+    out[0] = 0;
+    if (TdhEnumerateProviders(NULL, &size) != ERROR_INSUFFICIENT_BUFFER || !size) return 0;
+    info = (PROVIDER_ENUMERATION_INFO *)malloc(size);
+    if (!info) return 0;
+    if (TdhEnumerateProviders(info, &size) == ERROR_SUCCESS) {
+        for (i = 0; i < info->NumberOfProviders; i++) {
+            const TRACE_PROVIDER_INFO *t = &info->TraceProviderInfoArray[i];
+            if (memcmp(&t->ProviderGuid, g, sizeof(GUID)) == 0) {
+                const char *nm = (const char *)info + t->ProviderNameOffset;
+                snprintf(out, cap, "%s", nm);
+                found = 1;
+                break;
+            }
+        }
+    }
+    free(info);
+    return found;
+}
+
 static const char *probe_class_name(const GUID *g);
 
 static VOID WINAPI on_event(PEVENT_RECORD rec)
@@ -466,6 +494,15 @@ int ct_analyze_etl(const wchar_t *etl, ct_result *r, char *err, size_t errlen)
                 cl[i].type = g_probe[i].type;
                 cl[i].count = g_probe[i].count;
                 cl[i].bytes = g_probe[i].bytes;
+                memcpy(cl[i].guid, &g_probe[i].guid, 16);
+                cl[i].decoded = strcmp(nm, "other") != 0;
+                /* A class this tool does not decode still gets a real name when
+                 * the machine knows the provider, so the row is not a mystery. */
+                if (!cl[i].decoded) {
+                    char pn[40];
+                    if (provider_name(&g_probe[i].guid, pn, sizeof(pn)))
+                        snprintf(cl[i].name, sizeof(cl[i].name), "%s", pn);
+                }
             }
             ct_classes_set(r, cl, g_probe_n);
             free(cl);

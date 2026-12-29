@@ -140,6 +140,12 @@ jobs:
           build\costtrace.exe show traces\a.etl >> traces\log-a.txt 2>&1
           echo ==== diff A against itself ====
           build\costtrace.exe diff traces\a.etl traces\a.etl >> traces\log-a.txt 2>&1
+          echo ==== diff A (12 s quiet) against E (30 s under load) ====
+          build\costtrace.exe diff traces\a.etl traces\e.etl > traces\log-diff.txt 2>&1
+          echo exit=%ERRORLEVEL% >> traces\log-diff.txt
+          type traces\log-diff.txt
+          build\costtrace.exe diff traces\a.etl traces\e.etl --csv > traces\log-diff.csv 2>&1
+          type traces\log-diff.csv
           type traces\log-a.txt
           dir traces
           exit /b 0

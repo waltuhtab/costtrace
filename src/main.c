@@ -279,7 +279,10 @@ int main(int argc, char **argv)
             say("The trace is written to a file as its buffers fill, so a whole boot is\n"
                 "captured. Now reboot. When you are back at the desktop, run:\n"
                 "  costtrace boot-stop C:\\traces\\boot.etl\n"
-                "If you forget, `costtrace stop` cancels it.\n");
+                "A whole boot weighs about 1 to 2 GB. Windows sets no ceiling on a boot\n"
+                "trace, so the report tells you the file size and you delete the file\n"
+                "when you are done with it. If you forget the reboot, `costtrace stop`\n"
+                "cancels it.\n");
             return 0;
         }
 

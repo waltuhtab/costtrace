@@ -725,6 +725,15 @@ void ct_buf_addf(ct_buf *b, const char *fmt, ...)
 /* formatting helpers                                                 */
 /* ------------------------------------------------------------------ */
 
+/* A provider GUID as it is normally written: 8-4-4-4-12, from the bytes ETW
+ * stores, which are little-endian in the first three groups. */
+static void guid_text(const unsigned char *g, char *out, size_t cap)
+{
+    snprintf(out, cap, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6],
+             g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
+}
+
 static void group_u64(char *out, size_t cap, uint64_t v)
 {
     char tmp[32];
@@ -944,18 +953,40 @@ void ct_report_text(const ct_result *r, const char *title, int topn, ct_buf *out
     if (r->nclasses) {
         size_t k;
         char b[48], c1[48], mb[32];
-        uint64_t total_count = 0;
+        uint64_t total_count = 0, undecoded_count = 0;
         ct_buf_addf(out, "\nWhat the events weigh\n");
         ct_buf_addf(out, "  %-28s %5s %12s %14s %8s\n", "CLASS", "TYPE", "EVENTS", "BYTES", "MB");
         for (k = 0; k < r->nclasses && k < 12; k++) {
             const ct_class *c = &r->classes[k];
-            char nm2[40];
+            char nm2[40], nm3[44];
             trunc_name(c->name, nm2, sizeof(nm2), 28);
+            /* A class this tool does not decode is marked, so nobody has to
+             * guess whether a row with a strange name matters to the times. */
+            if (!c->decoded) {
+                snprintf(nm3, sizeof(nm3), "? %s", nm2);
+                trunc_name(nm3, nm2, sizeof(nm2), 28);
+                undecoded_count += c->count;
+            }
             group_u64(b, sizeof(b), c->count);
             group_u64(c1, sizeof(c1), c->bytes);
             total_count += c->count;
             ct_buf_addf(out, "  %-28s %5d %12s %14s %8.2f\n", nm2, c->type, b, c1,
                         (double)c->bytes / (1024.0 * 1024.0));
+        }
+        if (undecoded_count) {
+            group_u64(b, sizeof(b), undecoded_count);
+            ct_buf_addf(out,
+                "  ? marks a class this tool does not decode. Those events are in the file\n"
+                "  and counted above, and none of them feed the times in this report.\n");
+            for (k = 0; k < r->nclasses; k++) {
+                const ct_class *c = &r->classes[k];
+                char g[40];
+                if (c->decoded) continue;
+                guid_text(c->guid, g, sizeof(g));
+                ct_buf_addf(out, "  ? %s, type %d, provider %s\n",
+                            c->name[0] ? c->name : "(no name on this machine)", c->type, g);
+            }
+            ct_buf_addf(out, "  %s events are in classes this tool does not decode.\n", b);
         }
         group_u64(b, sizeof(b), total_count);
         group_u64(c1, sizeof(c1), r->event_bytes);

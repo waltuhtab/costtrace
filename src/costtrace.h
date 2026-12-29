@@ -72,10 +72,12 @@ typedef struct {
 
 /* What one event class contributed, by count and by bytes of payload. */
 typedef struct {
-    char     name[40];
-    int      type;
+    char     name[40];         /* class name, or the provider's own name */
+    int      type;             /* event id as it sits in the file */
     uint64_t count;
     uint64_t bytes;
+    unsigned char guid[16];    /* the provider GUID, so an unknown class is nameable */
+    int      decoded;          /* 1 if this tool reads these events into the report */
 } ct_class;
 
 /* One DPC/ISR routine address, before it is known which driver owns it. */
