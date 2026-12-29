@@ -58,6 +58,17 @@ jobs:
           if ($prep -notmatch 'armed|Armed') { Write-Host "::warning::the output did not say it was armed" }
           & build\costtrace.exe stop 2>&1 | Tee-Object -FilePath traces\boot-stop.txt
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::cancelling the armed boot trace failed"; exit 1 }
+          # Why the CostTrace profile was not used, in Windows Performance
+          # Recorder's own words, so the profile can be fixed rather than guessed at.
+          $wprp = Join-Path $env:TEMP "costtrace.wprp"
+          if (Test-Path $wprp) {
+            Write-Host "---- profile at $wprp ----"
+            Get-Content $wprp
+            & "$env:SystemRoot\System32\wpr.exe" -profiledetails "$wprp!CostTrace.Verbose.File" 2>&1 | Tee-Object -FilePath traces\wpr-profile.txt
+            Write-Host "wpr -profiledetails exit=$LASTEXITCODE"
+          } else {
+            Write-Host "::warning::boot-prep did not leave a profile in TEMP"
+          }
           Write-Host "::notice::boot trace armed and cancelled; a real boot still has to run on real hardware"
 
       - name: The window builds, starts with no arguments, and has its About text

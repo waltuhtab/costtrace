@@ -277,15 +277,14 @@ int main(int argc, char **argv)
             if (rc < 0) return fail(err);
             say(rc == 1 ? "armed with the built-in CPU profile.\n"
                         : "armed with the CostTrace boot profile.\n");
-            say("The boot trace is held in memory, so it cannot fill the disk, and it\n"
-                "stops recording when its buffer is full. Now reboot. When you are back\n"
-                "at the desktop, run:\n"
+            say("The trace is written to a file as its buffers fill, so a whole boot is\n"
+                "captured. Now reboot. When you are back at the desktop, run:\n"
                 "  costtrace boot-stop C:\\traces\\boot.etl\n"
                 "If you forget, `costtrace stop` cancels it.\n");
             return 0;
         }
 
-        if (!strcmp(cmd, "boot-stop")) {
+        if (!strcmp(cmd, "boot-stop")) {   /* the report below says what it covers */
             char err[512];
             if (nfiles < 1) { say(USAGE); return 2; }
             if (!ct_is_elevated())
