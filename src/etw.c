@@ -1243,72 +1243,25 @@ int ct_run_wpr(const wchar_t *args, int quiet, char *err, size_t errlen)
     return 0;
 }
 
-static const char *WPRP_TEXT =
-"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-"<WindowsPerformanceRecorder Version=\"1.0\" Author=\"CostTrace\">\n"
-"  <Profiles>\n"
-"    <SystemCollector Id=\"SystemCollector_CostTrace\" Name=\"CostTraceKernel\">\n"
-"      <BufferSize Value=\"1024\" />\n"
-"      <Buffers Value=\"256\" />\n"
-"    </SystemCollector>\n"
-"    <SystemProvider Id=\"SystemProvider_CostTrace\">\n"
-"      <Keywords>\n"
-"        <Keyword Value=\"ProcessThread\" />\n"
-"        <Keyword Value=\"CSwitch\" />\n"
-"        <Keyword Value=\"Loader\" />\n"
-"        <Keyword Value=\"DPC\" />\n"
-"        <Keyword Value=\"Interrupt\" />\n"
-"      </Keywords>\n"
-"    </SystemProvider>\n"
-"    <Profile Id=\"CostTrace.Verbose.File\" Name=\"CostTrace\"\n"
-"             Description=\"CostTrace boot trace: process, thread, context switch, image, DPC and ISR events.\"\n"
-"             LoggingMode=\"File\" DetailLevel=\"Verbose\">\n"
-"      <Collectors>\n"
-"        <SystemCollectorId Value=\"SystemCollector_CostTrace\">\n"
-"          <SystemProviderId Value=\"SystemProvider_CostTrace\" />\n"
-"        </SystemCollectorId>\n"
-"      </Collectors>\n"
-"    </Profile>\n"
-"  </Profiles>\n"
-"</WindowsPerformanceRecorder>\n";
-
-static int write_wprp(wchar_t *out, size_t cap, char *err, size_t errlen)
-{
-    wchar_t dir[MAX_PATH];
-    DWORD n;
-    FILE *f;
-    n = GetTempPathW(MAX_PATH, dir);
-    if (!n || n >= MAX_PATH) { set_err(err, errlen, "cannot find the temp folder"); return -1; }
-    _snwprintf(out, cap, L"%lscosttrace.wprp", dir);
-    f = _wfopen(out, L"wb");
-    if (!f) { set_err(err, errlen, "cannot write %ls", out); return -1; }
-    fputs(WPRP_TEXT, f);
-    fclose(f);
-    return 0;
-}
-
 int ct_boot_prepare(char *err, size_t errlen)
 {
-    wchar_t wprp[MAX_PATH];
-    wchar_t args[1024];
-    if (write_wprp(wprp, MAX_PATH, err, errlen) != 0) return -1;
-
-    /* validate the profile before arming the next boot with it */
-    _snwprintf(args, 1024, L"-profiledetails \"%ls!CostTrace.Verbose.File\"", wprp);
-    if (ct_run_wpr(args, 0, err, errlen) != 0) {
-        /* fall back to the built-in CPU profile, which also records context switches */
-        _snwprintf(args, 1024, L"-boottrace -addboot CPU -filemode");
-        if (ct_run_wpr(args, 0, err, errlen) != 0) return -1;
-        return 1;   /* 1 = used the built-in profile */
-    }
-    /* File-backed, not memory. A boot trace kept only in memory fills its buffer
+    wchar_t args[512];
+    /* File mode, not memory. A boot trace kept only in memory fills its buffer
      * and stops recording part way through the boot: the first real boot trace
      * covered 72 s of a 106 s boot and could only account for 68% of it. With
      * -filemode the buffers are written out as they fill, so the whole boot is
-     * captured, and the pool still bounds what a boot nobody stops can write. */
-    _snwprintf(args, 1024, L"-boottrace -addboot \"%ls!CostTrace.Verbose.File\" -filemode", wprp);
-    if (ct_run_wpr(args, 0, err, errlen) != 0) return -1;
-    return 0;
+     * captured.
+     *
+     * The profile is Windows' own CPU profile. CostTrace used to arm a profile
+     * of its own, and Windows Performance Recorder refused it on two machines
+     * for two different reasons (a missing Description attribute, then a
+     * profile it could not find by name), so every boot trace quietly ran on
+     * the built-in profile instead. The CPU profile records process, thread,
+     * context switch, image, DPC and interrupt events - the same events this
+     * tool reads - so it is the profile to ask for, without a second thing that
+     * can fail in the dark. */
+    _snwprintf(args, 512, L"-boottrace -addboot CPU -filemode");
+    return ct_run_wpr(args, 0, err, errlen);
 }
 
 int ct_boot_stop(const wchar_t *etl, char *err, size_t errlen)

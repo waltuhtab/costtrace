@@ -274,9 +274,8 @@ int main(int argc, char **argv)
             if (!ct_is_elevated())
                 return fail("arming the next boot needs an administrator prompt.");
             rc = ct_boot_prepare(err, sizeof(err));
-            if (rc < 0) return fail(err);
-            say(rc == 1 ? "armed with the built-in CPU profile.\n"
-                        : "armed with the CostTrace boot profile.\n");
+            if (rc != 0) return fail(err);
+            say("armed with the Windows CPU profile.\n");
             say("The trace is written to a file as its buffers fill, so a whole boot is\n"
                 "captured. Now reboot. When you are back at the desktop, run:\n"
                 "  costtrace boot-stop C:\\traces\\boot.etl\n"
