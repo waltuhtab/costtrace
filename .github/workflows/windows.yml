@@ -72,7 +72,7 @@ jobs:
           $s = Get-Content traces\wpr-show.txt -Raw
           if ($s -notmatch 'Accounted for') { Write-Host "::error::the trace Windows recorded itself produced no accounting line"; exit 1 }
           $n = ([regex]::Matches($s, '(?m)^  \? ')).Count
-          Write-Host "::notice::$n unclassified class rows, each named from the provider table and marked with ?"
+          Write-Host "::notice::$n unclassified class rows, each marked with ? and given its provider GUID"
           if ($s -match '(?m)^  \? .*provider [0-9a-f]{8}-') { Write-Host "::notice::an unclassified class printed its provider GUID" }
 
       - name: The window builds, starts with no arguments, and has its About text

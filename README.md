@@ -78,7 +78,7 @@ Accounted for 51,409.8 ms of 51,440.0 ms available (99.9%)  OK
 
 Below the process table there is a **DPC/ISR by driver** table: time the kernel spent in driver code for interrupts and deferred procedure calls. That time is already inside the process rows (whoever was running when the interrupt arrived), so it is a breakdown of the rows, not an addition to them.
 
-The last table, **What the events weigh**, lists every event class in the file with its count and bytes, next to the file size. It answers "what is actually in this trace", which is the question to ask when a report looks wrong. A class this tool does not decode is marked `?`, named from the provider table on the machine, and followed by its provider GUID and event id; those events are counted but do not feed the times in the report.
+The last table, **What the events weigh**, lists every event class in the file with its count and bytes, next to the file size. It answers "what is actually in this trace", which is the question to ask when a report looks wrong. A class this tool does not decode is marked `?` and listed with its provider GUID and event id; those events are counted but do not feed the times in the report.
 
 ## When a recording did not get everything
 

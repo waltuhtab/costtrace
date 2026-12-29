@@ -36,7 +36,7 @@ CPU time is attributed from context switch events, not from sampling. Every swit
 
 - **Boot traces cover the whole boot.** A boot trace is written to a file as its buffers fill, instead of being held in memory until the buffer pool runs out. The first real boot trace covered 72 s of a 106 s boot; the same machine now records 221.93 s of a 222.09 s session at 100.0% accounted.
 - **The diff warns about recordings of different lengths** and prints a per-second column, plus each trace's own accounting figure in its header. Comparing a 13.29 s recording against a 12.47 s one as raw milliseconds is a wrong answer that looks right.
-- **Event classes this tool does not decode are named and marked.** They are resolved against the provider table on the machine, marked `?` in the table, and listed with their provider GUID and event id, with a line saying those events do not feed the times in the report.
+- **Event classes this tool does not decode are named and marked.** They are marked `?` in the table and listed with their provider GUID and event id, with a line saying those events do not feed the times in the report.
 - **The window's boot button no longer reports a failure after arming successfully.**
 - Recording, reading, probing and the window all still work the way they did, and are covered by the automated Windows run on every commit.
 

@@ -15,7 +15,7 @@ if errorlevel 1 exit /b 1
 
 cl /nologo /O2 /W3 /std:c11 /DUNICODE /D_UNICODE /Fe:build\costtrace.exe /Fo:build\ ^
   src\core.c src\etw.c src\services.c src\main.c src\gui.c build\costtrace.res ^
-  user32.lib gdi32.lib advapi32.lib tdh.lib shell32.lib comctl32.lib comdlg32.lib psapi.lib
+  user32.lib gdi32.lib advapi32.lib shell32.lib comctl32.lib comdlg32.lib psapi.lib
 if errorlevel 1 exit /b 1
 echo built build\costtrace.exe
 exit /b 0
