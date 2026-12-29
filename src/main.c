@@ -36,11 +36,11 @@ static const char *USAGE =
 "        The same thing in a plain window. With no arguments at all, the window\n"
 "        opens; any argument keeps the command line behaviour above.\n"
 "\n"
-"Options: --max-mb N sets the size the recording may reach (8 to 2048 MB, default\n"
-"256; there is no unlimited setting), --file-limit N overrides the size Windows is\n"
-"asked to reserve for the file (the default is derived from the duration; 0 leaves\n"
-"it to Windows), --top N sets how many\n"
-"rows to show, --csv prints CSV, --force reads a trace larger than 2 GB.\n"
+"Options: --max-mb N is the size limit for a recording, in megabytes (8 to 2048,\n"
+"default 256; there is no unlimited setting, and Windows enforces it, so it holds\n"
+"even if this program is killed), --file-limit N can only lower that limit, --top N\n"
+"sets how many\n"
+"rows to show, --csv prints CSV, --force reads a trace larger than 2560 MB.\n"
 "\n"
 "Ranked by CPU time in milliseconds, attributed from context switches, so the\n"
 "numbers add up instead of being estimated. Recording needs an administrator\n"
@@ -187,7 +187,10 @@ int main(int argc, char **argv)
         for (i = 2; i < wargc; i++) {
             char a[512];
             WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, a, sizeof(a), NULL, NULL);
-            if (!strcmp(a, "--top") && i + 1 < wargc) {
+            if (!strcmp(a, "--help") || !strcmp(a, "-h") || !strcmp(a, "help")) {
+                say(USAGE);
+                return 0;
+            } else if (!strcmp(a, "--top") && i + 1 < wargc) {
                 topn = _wtoi(wargv[++i]);
                 if (topn < 0) topn = 0;
                 if (topn > 1000) topn = 1000;
